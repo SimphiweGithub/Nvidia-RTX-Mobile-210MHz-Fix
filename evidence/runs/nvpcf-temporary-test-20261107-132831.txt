@@ -1,0 +1,15 @@
+﻿NVPCF temporary test. The device was enabled at the start.
+
+[Before] 2026-11-07T13:28:31.7978300+02:00
+610.62, 210 MHz, 752.67 W, Active
+Platform device: status=OK, problem=CM_PROB_NONE
+
+[After temporary disable] 2026-11-07T13:28:38.0231180+02:00
+610.62, 210 MHz, 752.67 W, Active
+Platform device: status=Error, problem=CM_PROB_DISABLED
+
+[After restore] 2026-11-07T13:28:41.7992010+02:00
+610.62, 210 MHz, 752.67 W, Active
+Platform device: status=OK, problem=CM_PROB_NONE
+Restore confirmed: platform device is enabled and reports OK.
+Results: C:\Users\<USER>\Downloads\New folder (2)\Nvidia-rtx-3060-210MHZ-Documentation\tools\..\evidence\runs\nvpcf-temporary-test-20261107-132831.txt
