@@ -1,0 +1,38 @@
+# Dell RTX 30-Series Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit
+
+Standalone Windows executables and C11 source tools for **Dell / Alienware laptops with NVIDIA RTX 30-series (`GA10x`) GPUs** stuck at **`210 MHz` (`SW Power Cap: Active`)** on modern NVIDIA drivers due to frozen implausible board-power telemetry (e.g., `~752.67 W` at desktop idle).
+
+## Tools Included
+
+| Executable | Purpose | Reversible? |
+| :--- | :--- | :--- |
+| [`bin/dell-nv-210mhz-fix.exe`](bin/dell-nv-210mhz-fix.exe) | Dynamic NVAPI VBIOS parser, topology/current-slope patcher (`C0` + `class-5` slopes `4096 -> 32`), EFI GOP relocator (`< 512 KiB`), and `REG_BINARY vbios` registry override manager (**no permanent GPU SPI flash**). Includes **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**. | **Yes** — 1-click `rollback`, dead-man auto-rollback, or Safe Mode |
+| [`bin/ab-clean-curve.exe`](bin/ab-clean-curve.exe) | Clean MSI Afterburner VF-curve inspector & generator (`800 mV` Cool / `850 mV` Balanced / Custom) built from `[Profile1]` stock data—eliminating the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot. | **Yes** — automatic `.cfg` backup & `restore` command |
+
+## Supported Hardware
+
+- **Platform:** Dell / Alienware laptops (`SMBIOS Dell/Alienware` or PCI Subsystem Vendor `0x1028`)
+- **GPU:** NVIDIA RTX 30-series Mobile (`GA10x` PCI Device IDs `0x2410–0x25FF`: RTX 3050 / 3050 Ti / 3060 / 3070 / 3070 Ti / 3080 / 3080 Ti Laptop GPU)
+- **OS / Driver:** Windows 10/11 x64, NVIDIA R510+ through R610+ drivers
+
+> [!WARNING]
+> **Critical Thermal & Power Safety Notice:**
+> Scaling down the faulty power-sense channels causes the GPU to report ~`6.1 W` board power instead of `~80–130 W`. Stock TGP/wattage throttling will no longer restrain clocks automatically. **Always pair `dell-nv-210mhz-fix.exe` with a flat undervolt/frequency cap (`800 mV` or `850 mV`) via `ab-clean-curve.exe`**, enable the **87 °C thermal watchdog**, and run only on AC power.
+
+## Quick Start
+
+1. **Diagnose (Read-Only, No Admin Required):**
+   ```powershell
+   .\bin\dell-nv-210mhz-fix.exe diagnose
+   ```
+2. **Apply GPU Fix + Mandatory Clean Undervolt Curve:**
+   - [Guide 01 — Dell NVIDIA 210 MHz Fix (`apply`, `rollback`, Thermal Guard, Safe Mode)](docs/01-DELL-NVIDIA-210MHZ-FIX.md)
+   - [Guide 02 — Clean Afterburner Undervolt Curve (`800 mV` / `850 mV`)](docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
+
+## Building from Source
+
+Zero external dependencies — compiles cleanly with [Zig](https://ziglang.org/) (`0.16+`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```

@@ -2,6 +2,11 @@
 **/bin/
 **/obj/
 
+# Standalone C toolkit release binaries inside dell-210mhz-toolkit
+!dell-210mhz-toolkit/bin/
+!dell-210mhz-toolkit/bin/*.exe
+dell-210mhz-toolkit/bin/backups/
+
 # Local captures can be large and may contain system-wide trace data.
 evidence/runs/*.etl
 **/__pycache__/

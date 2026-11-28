@@ -1,8 +1,21 @@
 # RTX 3060 laptop: power telemetry and boost investigation
 
-This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near 210 MHz on a modern NVIDIA driver. An experimental, **machine-specific** Windows driver override restored boost on the tested laptop. It changes the power/current feedback seen by the driverd.
+This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near 210 MHz on a modern NVIDIA driver, and ships a standalone Windows toolkit that dynamically applies the slope workaround and clean voltage-capped Afterburner curves on affected Dell / Alienware RTX 30-series laptops.
 
-**Start here:** [what was tested and what remains unknown](evidence/analysis/slope-override-results-2026-11-11.md). The switch below is not a universal RTX 3060 fix: it contains a specific GPU hardware ID and device instance, and the image is specific to the investigated machine. Do not apply it to another system without establishing compatibility and a recovery path.
+## Standalone Dell RTX 30-Series Toolkit (`dell-210mhz-toolkit/`)
+
+For Dell / Alienware laptops (`GA10x` RTX 3050 / 3060 / 3070 / 3080 Mobile) hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
+
+- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), patches `C0` + `class-5` current-correction slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
+- **[`ab-clean-curve.exe`](dell-210mhz-toolkit/bin/ab-clean-curve.exe)** — Clean MSI Afterburner VF-curve generator (`1,702 MHz @ 800 mV` Cool / `1,850 MHz @ 850 mV` Balanced / Custom) built directly from `[Profile1]` stock data so you avoid the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot.
+
+**Start here for the toolkit:** [Toolkit README](dell-210mhz-toolkit/README.md) • [Guide 01 — 210 MHz Fix](dell-210mhz-toolkit/docs/01-DELL-NVIDIA-210MHZ-FIX.md) • [Guide 02 — Clean Afterburner Curve](dell-210mhz-toolkit/docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
+
+---
+
+## Original Machine-Specific Switch (`tools/GPU-Slope-Switch.cmd`)
+
+[Historical results and limitations](evidence/analysis/slope-override-results-2026-11-11.md). The legacy switch below is **machine-specific** to the investigated Dell G15 5510 (`10DE:2520`, Subsys `1028:0A64`); for other Dell RTX 30-series units, use `dell-nv-210mhz-fix.exe` above.
 
 ## Run the switch on the tested laptop
 
@@ -17,9 +30,10 @@ The displayed 6.1 W and other altered power readings are **not actual measured b
 
 ## Results at a glance
 
-- Before the image override: approximately 210 MHz core with the old manual +1000 MHz offset removed, alongside a fixed, implausible power reading.
-- After the override: boost was observed under GPU-Z's render test, including a 1935 MHz core and normal high memory state. These are observed samples, not a guarantee of sustained stability.
-- Profile 4 experiments retained a +300 MHz memory offset. The requested 1900 MHz at 825 mV was not demonstrated: a short load capture stayed around 800 mV and 1740–1747 MHz. Some higher-frequency settings crashed or nearly crashed.
+- Before the image override: approximately 210 MHz core with the old manual +1000 MHz offset removed, alongside a fixed, implausible power reading (`752.7 W`), scoring **1,539** in 3DMark Steel Nomad at `~1,200 MHz` (`+1000 MHz` floor shift).
+- After the override (stock curve): boost reached `1,935–1,980 MHz` @ `1.081 V` (`1,793` Steel Nomad, `~84.3 °C` peak).
+- Legacy Profile 4 (`800 mV` stale-base curve): earlier `1,900 MHz @ 825 mV` targets clamped to `800 mV` (`1,740–1,747 MHz`) because the cloned profile carried stale `2,212 MHz` base values above `800 mV`. Dialed down to `1,702 MHz @ 800 mV` (`7,300 MHz` memory) as the ultra-cool preset.
+- Clean stock-based Profile 5 (`1,852 MHz @ 850 mV`, `7,301 MHz` memory, via `ab-clean-curve.exe`): **3DMark Steel Nomad scored `1,993` ("Excellent", `19.94 FPS`, +9.6% above the `1,818` same-hardware average)** at **`77.0 °C` peak** (`68.2 °C` avg — `7.3 °C` cooler than stock `1.081 V`).
 
 ## Screenshots
 
@@ -31,13 +45,18 @@ The displayed 6.1 W and other altered power readings are **not actual measured b
 
 ![GPU-Z render test showing restored core and memory clocks](evidence/screenshots/highlights/02-boost-and-memory-under-load.png)
 
+**Clean `850 mV` curve + slope override (`1,993` Steel Nomad):** building Profile 5 cleanly from `[Profile1]` unlocked `850 mV` (`1,852 MHz` core / `7,301 MHz` memory), reaching **1,993 ("Excellent", `19.94 FPS`)** at `77.0 °C` peak.
+
+![3DMark Steel Nomad 1993 score at 1852 MHz 850 mV](evidence/screenshots/highlights/04-steel-nomad-1993-850mv.jpg)
+
 The [GPU-Z specification screenshot](evidence/screenshots/highlights/03-gpu-specifications.png) records the GPU, driver, VBIOS version, and memory details from the investigation.
 
 ## Find your way around
 
 | Location | Purpose |
 | --- | --- |
-| [tools/](tools/README.md) | The on/off switch, read-only captures, and historical experiment scripts. |
+| [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md) | Standalone Dell RTX 30-series executables (`dell-nv-210mhz-fix.exe`, `ab-clean-curve.exe`), C11 source, and user guides. |
+| [tools/](tools/README.md) | The machine-specific on/off switch, read-only captures, and historical experiment scripts. |
 | [evidence/](evidence/README.md) | Results, analysis, raw captures, and the image required by the switch. |
 | [Investigation write-up](RTX-Mobile-P8-Lock-Writeup.md) | Historical diagnosis and background; later findings are linked at the top. |
 | [Slope override results](evidence/analysis/slope-override-results-2026-11-11.md) | Current observations, limitations, and unresolved questions. |

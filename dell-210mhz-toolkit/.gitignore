@@ -1,0 +1,5 @@
+# User backups, temporary build artifacts, and rollback logs
+backups/
+*.tmp
+*.bak
+*.log

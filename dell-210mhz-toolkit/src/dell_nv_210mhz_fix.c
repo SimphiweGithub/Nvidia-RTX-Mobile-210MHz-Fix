@@ -1,0 +1,1293 @@
+/*
+ * dell-nv-210mhz-fix.c
+ *
+ * Standalone Win64 CLI & interactive utility for Dell / Alienware RTX 30-series
+ * laptops (NVIDIA Ampere GA10x Mobile) affected by the frozen-power telemetry
+ * 210 MHz SW Power Cap bug on modern drivers.
+ *
+ * Dynamically queries the live VBIOS via NVAPI, parses BIT + Power Topology +
+ * Power Budget tables, applies a 1/128 current-slope scaling + fixed-channel C0
+ * override (never touching permanent GPU SPI flash), strips the EFI GOP gap for
+ * the 512 KiB registry override limit, and stages an automatic 60-second
+ * dead-man rollback + boot rollback before restarting the GPU driver.
+ */
+
+#include "common_win32.h"
+#include <initguid.h>
+#include <setupapi.h>
+#include <devguid.h>
+
+#define TARGET_VENDOR_NVIDIA 0x10DEu
+#define SUBSYS_VENDOR_DELL   0x1028u
+#define AMPERE_DEV_MIN       0x2410u
+#define AMPERE_DEV_MAX       0x25FFu
+#define MAX_REG_VBIOS_SIZE   0x80000u  /* 512 KiB driver registry buffer cap */
+#define NVAPI_VBIOS_MAX_BUF  0xFA000u
+
+static const wchar_t *DISPLAY_CLASS_REG_PATH =
+    L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+static const wchar_t *TASK_ROLLBACK_TIMER = L"DellNv210RollbackTimer";
+static const wchar_t *TASK_ROLLBACK_BOOT  = L"DellNv210BootRollback";
+static const wchar_t *TASK_THERMAL_GUARD  = L"DellNv210ThermalGuard";
+
+/* ---------------- Dynamic NVAPI & NVML Typedefs ---------------- */
+
+typedef struct {
+    uint32_t version;
+    uint32_t size;
+    void    *buffer;
+} nvapi_vbios_image_t;
+
+typedef struct {
+    char busIdLegacy[16];
+    uint32_t domain;
+    uint32_t bus;
+    uint32_t device;
+    uint32_t pciDeviceId;
+    uint32_t pciSubSystemId;
+    char busId[32];
+} nvml_pci_info_v3_t;
+
+typedef void *(*fn_nvapi_qi_t)(uint32_t id);
+typedef int (*fn_nvapi_init_t)(void);
+typedef int (*fn_nvapi_enum_t)(void **handles, uint32_t *count);
+typedef int (*fn_nvapi_str_t)(void *gpu, char *name);
+typedef int (*fn_nvapi_pci_t)(void *gpu, uint32_t *dev_id, uint32_t *subsys_id, uint32_t *rev_id, uint32_t *ext_dev_id);
+typedef int (*fn_nvapi_vbios_t)(void *gpu, nvapi_vbios_image_t *img);
+
+typedef int (*fn_nvml_init_t)(void);
+typedef int (*fn_nvml_shutdown_t)(void);
+typedef int (*fn_nvml_drv_ver_t)(char *ver, uint32_t len);
+typedef int (*fn_nvml_count_t)(uint32_t *cnt);
+typedef int (*fn_nvml_handle_t)(uint32_t idx, void **dev);
+typedef int (*fn_nvml_name_t)(void *dev, char *name, uint32_t len);
+typedef int (*fn_nvml_pci_t)(void *dev, nvml_pci_info_v3_t *pci);
+typedef int (*fn_nvml_u32_out_t)(void *dev, uint32_t *val);
+typedef int (*fn_nvml_temp_t)(void *dev, uint32_t sensor_type, uint32_t *temp);
+typedef int (*fn_nvml_clock_t)(void *dev, uint32_t clock_type, uint32_t *mhz);
+typedef int (*fn_nvml_u64_out_t)(void *dev, uint64_t *val);
+
+typedef struct {
+    HMODULE mod;
+    fn_nvapi_init_t init;
+    fn_nvapi_enum_t enum_gpus;
+    fn_nvapi_str_t  get_name;
+    fn_nvapi_pci_t  get_pci;
+    fn_nvapi_str_t  get_vbios_ver;
+    fn_nvapi_vbios_t get_vbios_image;
+} nvapi_api_t;
+
+typedef struct {
+    HMODULE mod;
+    fn_nvml_init_t init;
+    fn_nvml_shutdown_t shutdown;
+    fn_nvml_drv_ver_t get_driver_ver;
+    fn_nvml_count_t get_count;
+    fn_nvml_handle_t get_handle;
+    fn_nvml_name_t get_name;
+    fn_nvml_pci_t get_pci;
+    fn_nvml_u32_out_t get_power;
+    fn_nvml_u32_out_t get_power_limit;
+    fn_nvml_temp_t get_temp;
+    fn_nvml_clock_t get_clock;
+    fn_nvml_u64_out_t get_reasons;
+} nvml_api_t;
+
+static int load_nvapi(nvapi_api_t *api) {
+    memset(api, 0, sizeof(*api));
+    wchar_t sysdir[MAX_PATH], path[MAX_PATH];
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    _snwprintf(path, MAX_PATH, L"%s\\nvapi64.dll", sysdir);
+    api->mod = LoadLibraryW(path);
+    if (!api->mod) return 0;
+    fn_nvapi_qi_t qi = (fn_nvapi_qi_t)(void *)GetProcAddress(api->mod, "nvapi_QueryInterface");
+    if (!qi) { FreeLibrary(api->mod); api->mod = NULL; return 0; }
+    api->init            = (fn_nvapi_init_t)(void *)qi(0x0150E828u);
+    api->enum_gpus       = (fn_nvapi_enum_t)(void *)qi(0xE5AC921Fu);
+    api->get_name        = (fn_nvapi_str_t)(void *)qi(0xCEEE8E9Fu);
+    api->get_pci         = (fn_nvapi_pci_t)(void *)qi(0x2DDFB66Eu);
+    api->get_vbios_ver   = (fn_nvapi_str_t)(void *)qi(0xA561FD7Du);
+    api->get_vbios_image = (fn_nvapi_vbios_t)(void *)qi(0xFC13EE11u);
+    if (!api->init || !api->enum_gpus || !api->get_pci || !api->get_vbios_image) {
+        FreeLibrary(api->mod);
+        api->mod = NULL;
+        return 0;
+    }
+    return api->init() == 0;
+}
+
+static int load_nvml(nvml_api_t *api) {
+    memset(api, 0, sizeof(*api));
+    wchar_t path[MAX_PATH];
+    GetSystemDirectoryW(path, MAX_PATH);
+    wcscat(path, L"\\nvml.dll");
+    api->mod = LoadLibraryW(path);
+    if (!api->mod) {
+        wchar_t pf[MAX_PATH];
+        if (GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH) ||
+            GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) {
+            _snwprintf(path, MAX_PATH, L"%s\\NVIDIA Corporation\\NVSMI\\nvml.dll", pf);
+            api->mod = LoadLibraryW(path);
+        }
+    }
+    if (!api->mod) return 0;
+    api->init            = (fn_nvml_init_t)(void *)GetProcAddress(api->mod, "nvmlInit_v2");
+    api->shutdown        = (fn_nvml_shutdown_t)(void *)GetProcAddress(api->mod, "nvmlShutdown");
+    api->get_driver_ver  = (fn_nvml_drv_ver_t)(void *)GetProcAddress(api->mod, "nvmlSystemGetDriverVersion");
+    api->get_count       = (fn_nvml_count_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetCount_v2");
+    api->get_handle      = (fn_nvml_handle_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetHandleByIndex_v2");
+    api->get_name        = (fn_nvml_name_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetName");
+    api->get_pci         = (fn_nvml_pci_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetPciInfo_v3");
+    api->get_power       = (fn_nvml_u32_out_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetPowerUsage");
+    api->get_power_limit = (fn_nvml_u32_out_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetPowerManagementLimit");
+    api->get_temp        = (fn_nvml_temp_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetTemperature");
+    api->get_clock       = (fn_nvml_clock_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetClockInfo");
+    api->get_reasons     = (fn_nvml_u64_out_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetCurrentClocksEventReasons");
+    if (!api->init || !api->get_count || !api->get_handle) {
+        FreeLibrary(api->mod);
+        api->mod = NULL;
+        return 0;
+    }
+    return api->init() == 0;
+}
+
+static uint16_t rd_u16(const uint8_t *p) {
+    uint16_t v;
+    memcpy(&v, p, 2);
+    return v;
+}
+static uint32_t rd_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+static int32_t rd_i32(const uint8_t *p) {
+    int32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+static void wr_u32(uint8_t *p, uint32_t v) {
+    memcpy(p, &v, 4);
+}
+static void wr_i32(uint8_t *p, int32_t v) {
+    memcpy(p, &v, 4);
+}
+
+/* ---------------- Dynamic Ampere VBIOS Analyzer & Patcher ---------------- */
+
+typedef struct {
+    size_t legacy_base;
+    size_t legacy_len;
+    size_t efi_gap;
+    uint16_t pci_vendor;
+    uint16_t pci_device;
+    size_t bit_offset;
+    size_t budget_offset;
+    size_t topo_offset;
+    uint8_t tgp_row;
+    uint8_t tgp_channel;
+    uint8_t const_channel;
+    uint8_t sense_channels[8];
+    size_t sense_channel_count;
+    int32_t sense_slopes[8];
+    uint8_t c0_rel_first;
+    uint8_t c0_rel_last;
+    int has_c12_rewire;
+    uint8_t c12_idx;
+    uint8_t c12_mem_sense;
+    int already_patched;
+} vbios_analysis_t;
+
+static size_t translate_bit_ptr(const vbios_analysis_t *a, uint32_t logical) {
+    return a->legacy_base + (size_t)logical + ((size_t)logical > a->legacy_len ? a->efi_gap : 0u);
+}
+
+static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, char *err, size_t err_sz) {
+    memset(out, 0, sizeof(*out));
+    if (!rom || rom_len < 0x1000) {
+        snprintf(err, err_sz, "VBIOS buffer too small (%zu bytes)", rom_len);
+        return 0;
+    }
+
+    int found_legacy = 0;
+    for (size_t off = 0; off + 0x40 <= rom_len; off += 0x200) {
+        if (rom[off] != 0x55 || rom[off + 1] != 0xAA) continue;
+        uint16_t pcir_rel = rd_u16(rom + off + 0x18);
+        if (off + pcir_rel + 0x18 > rom_len) continue;
+        if (memcmp(rom + off + pcir_rel, "PCIR", 4) != 0) continue;
+        uint16_t vid = rd_u16(rom + off + pcir_rel + 4);
+        uint16_t did = rd_u16(rom + off + pcir_rel + 6);
+        size_t img_len = (size_t)rd_u16(rom + off + pcir_rel + 16) * 512u;
+        uint8_t code_type = rom[off + pcir_rel + 20];
+        if (code_type == 0x00 && vid == TARGET_VENDOR_NVIDIA) {
+            if (img_len == 0 || off + img_len > rom_len) continue;
+            uint32_t s = 0;
+            for (size_t k = 0; k < img_len; ++k) s += rom[off + k];
+            if ((s & 0xFFu) != 0) continue;
+            if (found_legacy) {
+                snprintf(err, err_sz, "Multiple NVIDIA legacy PCI ROM images found");
+                return 0;
+            }
+            found_legacy = 1;
+            out->legacy_base = off;
+            out->legacy_len  = img_len;
+            out->pci_vendor  = vid;
+            out->pci_device  = did;
+        }
+    }
+    if (!found_legacy) {
+        snprintf(err, err_sz, "No valid NVIDIA legacy PCI ROM image found");
+        return 0;
+    }
+
+    size_t after_legacy = out->legacy_base + out->legacy_len;
+    if (after_legacy + 0x20 <= rom_len && rom[after_legacy] == 0x55 && rom[after_legacy + 1] == 0xAA) {
+        uint16_t pcir2 = rd_u16(rom + after_legacy + 0x18);
+        if (after_legacy + pcir2 + 0x18 <= rom_len &&
+            memcmp(rom + after_legacy + pcir2, "PCIR", 4) == 0 &&
+            rom[after_legacy + pcir2 + 20] == 0x03) {
+            size_t efi_len = (size_t)rd_u16(rom + after_legacy + pcir2 + 16) * 512u;
+            if (efi_len == 0 || after_legacy + efi_len > rom_len) {
+                snprintf(err, err_sz, "Invalid EFI GOP image length");
+                return 0;
+            }
+            out->efi_gap = efi_len;
+        }
+    }
+
+    /* Locate BIT header inside legacy image */
+    static const uint8_t bit_sig[6] = {0xFF, 0xB8, 'B', 'I', 'T', 0x00};
+    int found_bit = 0;
+    for (size_t off = out->legacy_base; off + 12 <= out->legacy_base + out->legacy_len; ++off) {
+        if (memcmp(rom + off, bit_sig, 6) == 0) {
+            uint16_t bver = rd_u16(rom + off + 6);
+            uint8_t hlen = rom[off + 8];
+            uint8_t rlen = rom[off + 9];
+            uint8_t cnt  = rom[off + 10];
+            if (bver != 0x0100 || hlen < 12 || rlen < 6 || off + hlen + (size_t)rlen * cnt > rom_len) continue;
+            uint32_t s = 0;
+            for (size_t k = 0; k < hlen; ++k) s += rom[off + k];
+            if ((s & 0xFFu) != 0) continue;
+            out->bit_offset = off;
+            found_bit = 1;
+            break;
+        }
+    }
+    if (!found_bit) {
+        snprintf(err, err_sz, "BIT directory signature not found");
+        return 0;
+    }
+
+    uint8_t hlen = rom[out->bit_offset + 8];
+    uint8_t rlen = rom[out->bit_offset + 9];
+    uint8_t cnt  = rom[out->bit_offset + 10];
+    size_t p_tok_off = 0, p_tok_sz = 0;
+    for (uint8_t i = 0; i < cnt; ++i) {
+        const uint8_t *t = rom + out->bit_offset + hlen + (size_t)i * rlen;
+        if (t[0] == 'P' && t[1] == 2) {
+            p_tok_sz  = rd_u16(t + 2);
+            p_tok_off = out->legacy_base + rd_u16(t + 4);
+            break;
+        }
+    }
+    if (!p_tok_off || p_tok_sz < 0x40 || p_tok_off + p_tok_sz > rom_len) {
+        snprintf(err, err_sz, "BIT P v2 token missing or truncated");
+        return 0;
+    }
+
+    uint32_t ptr_budget = rd_u32(rom + p_tok_off + 0x2C);
+    uint32_t ptr_topo   = rd_u32(rom + p_tok_off + 0x3C);
+    if (!ptr_budget || !ptr_topo) {
+        snprintf(err, err_sz, "BIT P missing Power Budget or Power Topology pointers");
+        return 0;
+    }
+    out->budget_offset = translate_bit_ptr(out, ptr_budget);
+    out->topo_offset   = translate_bit_ptr(out, ptr_topo);
+    if (out->budget_offset + 16 > rom_len || out->topo_offset + 6 > rom_len) {
+        snprintf(err, err_sz, "Power tables point past end of ROM");
+        return 0;
+    }
+
+    /* Validate Power Budget table v0x30 */
+    uint8_t b_ver = rom[out->budget_offset + 0];
+    uint8_t b_hs  = rom[out->budget_offset + 1];
+    uint8_t b_rs  = rom[out->budget_offset + 2];
+    uint8_t b_cnt = rom[out->budget_offset + 3];
+    if (b_ver != 0x30 || b_hs < 14 || b_rs < 14 ||
+        out->budget_offset + b_hs + (size_t)b_rs * b_cnt > rom_len) {
+        snprintf(err, err_sz, "Unsupported Power Budget table (ver=0x%02X hs=%u rs=%u)", b_ver, b_hs, b_rs);
+        return 0;
+    }
+    uint8_t tgp_idx = rom[out->budget_offset + 10];
+    if (rom[out->budget_offset + 11] == 0xFF && rom[out->budget_offset + 12] == 0xFF &&
+        rom[out->budget_offset + 13] == 2 && (tgp_idx == 0xFF || tgp_idx == 2)) {
+        tgp_idx = rom[out->budget_offset + 13];
+    }
+    if (tgp_idx >= b_cnt) {
+        snprintf(err, err_sz, "TGP policy row index %u out of range (%u)", tgp_idx, b_cnt);
+        return 0;
+    }
+    const uint8_t *tgp_row = rom + out->budget_offset + b_hs + (size_t)tgp_idx * b_rs;
+    if ((tgp_row[0] & 0x0Fu) != 1 || (tgp_row[0] & 0x10u) != 0) {
+        snprintf(err, err_sz, "TGP policy row %u has unexpected type/units (0x%02X)", tgp_idx, tgp_row[0]);
+        return 0;
+    }
+    out->tgp_row     = tgp_idx;
+    out->tgp_channel = tgp_row[1];
+
+    /* Validate Power Topology table v0x20 */
+    uint8_t t_ver    = rom[out->topo_offset + 0];
+    uint8_t t_hs     = rom[out->topo_offset + 1];
+    uint8_t ch_sz    = rom[out->topo_offset + 2];
+    uint8_t ch_cnt   = rom[out->topo_offset + 3];
+    uint8_t rel_sz   = rom[out->topo_offset + 4];
+    uint8_t rel_cnt  = rom[out->topo_offset + 5];
+    size_t ch_base   = out->topo_offset + t_hs;
+    size_t rel_base  = ch_base + (size_t)ch_sz * ch_cnt;
+    if (t_ver != 0x20 || t_hs < 6 || ch_sz < 16 || rel_sz < 6 ||
+        out->tgp_channel >= ch_cnt || rel_base + (size_t)rel_sz * rel_cnt > rom_len) {
+        snprintf(err, err_sz, "Unsupported Power Topology table (ver=0x%02X ch_sz=%u ch_cnt=%u)", t_ver, ch_sz, ch_cnt);
+        return 0;
+    }
+
+    const uint8_t *c0 = rom + ch_base + (size_t)out->tgp_channel * ch_sz;
+    if (c0[0] != 2) {
+        snprintf(err, err_sz, "TGP channel %u is class %u (expected class 2 sum)", out->tgp_channel, c0[0]);
+        return 0;
+    }
+    out->c0_rel_first = c0[14];
+    out->c0_rel_last  = c0[15];
+    if (out->c0_rel_first > out->c0_rel_last || out->c0_rel_last >= rel_cnt) {
+        snprintf(err, err_sz, "Invalid TGP channel relationship range [%u..%u]", out->c0_rel_first, out->c0_rel_last);
+        return 0;
+    }
+
+    int found_const = 0;
+    for (uint8_t r = out->c0_rel_first; r <= out->c0_rel_last; ++r) {
+        const uint8_t *rel = rom + rel_base + (size_t)r * rel_sz;
+        uint8_t target_ch = rel[1];
+        if (rel[0] == 1 && target_ch < ch_cnt) {
+            const uint8_t *tc = rom + ch_base + (size_t)target_ch * ch_sz;
+            if (tc[0] == 4) {
+                out->const_channel = target_ch;
+                found_const = 1;
+            }
+        }
+    }
+    if (!found_const) {
+        snprintf(err, err_sz, "Could not locate class-4 constant channel inside TGP channel %u", out->tgp_channel);
+        return 0;
+    }
+
+    /* Collect all class-5 sense channels referenced by any class-2 sum channel */
+    uint8_t seen[256];
+    memset(seen, 0, sizeof(seen));
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
+        if (rec[0] != 2) continue;
+        uint8_t rf = rec[14], rl = rec[15];
+        if (rf > rl || rl >= rel_cnt) continue;
+        for (uint8_t r = rf; r <= rl; ++r) {
+            const uint8_t *rel = rom + rel_base + (size_t)r * rel_sz;
+            uint8_t tch = rel[1];
+            if (rel[0] == 1 && tch < ch_cnt && !seen[tch]) {
+                const uint8_t *tc = rom + ch_base + (size_t)tch * ch_sz;
+                if (tc[0] == 5) {
+                    seen[tch] = 1;
+                    if (out->sense_channel_count < 8) {
+                        size_t idx = out->sense_channel_count++;
+                        out->sense_channels[idx] = tch;
+                        out->sense_slopes[idx] = rd_i32(tc + 6);
+                    }
+                }
+            }
+        }
+    }
+    if (out->sense_channel_count == 0) {
+        snprintf(err, err_sz, "No class-5 current-sense channels found in power topology");
+        return 0;
+    }
+
+    /* Check if C12 (or another class-2 channel referencing TGP channel +4096 and a sum channel -4096) exists */
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
+        if (ch == out->tgp_channel || rec[0] != 2) continue;
+        uint8_t rf = rec[14], rl = rec[15];
+        if ((uint8_t)(rf + 1u) != rl || rl >= rel_cnt) continue;
+        const uint8_t *r0 = rom + rel_base + (size_t)rf * rel_sz;
+        const uint8_t *r1 = rom + rel_base + (size_t)rl * rel_sz;
+        if (r0[0] == 1 && r1[0] == 1 && r0[1] == out->tgp_channel && rd_i32(r0 + 2) == 4096 &&
+            r1[1] < ch_cnt && rd_i32(r1 + 2) == -4096) {
+            /* Pick the negative-weight class-5 sense channel from r1[1] (e.g. C3 from C11 = C5 - C3) */
+            const uint8_t *sub = rom + ch_base + (size_t)r1[1] * ch_sz;
+            if (sub[0] == 2 && sub[14] <= sub[15] && sub[15] < rel_cnt) {
+                for (uint8_t sr = sub[14]; sr <= sub[15]; ++sr) {
+                    const uint8_t *srel = rom + rel_base + (size_t)sr * rel_sz;
+                    if (srel[0] == 1 && rd_i32(srel + 2) < 0 && srel[1] < ch_cnt &&
+                        rom[ch_base + (size_t)srel[1] * ch_sz] == 5) {
+                        out->has_c12_rewire = 1;
+                        out->c12_idx        = ch;
+                        out->c12_mem_sense  = srel[1];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Detect if already patched */
+    int all_slopes_32 = 1;
+    for (size_t i = 0; i < out->sense_channel_count; ++i) {
+        if (out->sense_slopes[i] != 32) all_slopes_32 = 0;
+    }
+    if (all_slopes_32 && out->c0_rel_first == out->c0_rel_last && out->efi_gap == 0) {
+        out->already_patched = 1;
+    }
+    return 1;
+}
+
+static int patch_and_relocate_vbios(
+    const uint8_t *src, size_t src_len,
+    uint8_t **out_buf, size_t *out_len,
+    vbios_analysis_t *out_info,
+    char *err, size_t err_sz
+) {
+    *out_buf = NULL;
+    *out_len = 0;
+
+    if (!analyze_vbios(src, src_len, out_info, err, err_sz)) return 0;
+    if (out_info->already_patched) {
+        snprintf(err, err_sz, "Input VBIOS already appears patched and relocated");
+        return 0;
+    }
+
+    uint8_t *work = (uint8_t *)malloc(src_len);
+    if (!work) { snprintf(err, err_sz, "Out of memory"); return 0; }
+    memcpy(work, src, src_len);
+
+    uint8_t t_hs   = work[out_info->topo_offset + 1];
+    uint8_t ch_sz  = work[out_info->topo_offset + 2];
+    uint8_t ch_cnt = work[out_info->topo_offset + 3];
+    uint8_t rel_sz = work[out_info->topo_offset + 4];
+    size_t ch_base  = out_info->topo_offset + t_hs;
+    size_t rel_base = ch_base + (size_t)ch_sz * ch_cnt;
+
+    /* 1. Narrow C0 (TGP sum channel) to the single relation pointing to const_channel (e.g. C10 = 6.1 W) */
+    uint8_t *c0 = work + ch_base + (size_t)out_info->tgp_channel * ch_sz;
+    uint8_t const_rel = 0;
+    int found_const_rel = 0;
+    for (uint8_t r = c0[14]; r <= c0[15]; ++r) {
+        const uint8_t *rel = work + rel_base + (size_t)r * rel_sz;
+        if (rel[0] == 1 && rel[1] == out_info->const_channel) {
+            const_rel = r;
+            found_const_rel = 1;
+            break;
+        }
+    }
+    if (!found_const_rel) {
+        free(work);
+        snprintf(err, err_sz, "Constant channel relation vanished");
+        return 0;
+    }
+    c0[14] = const_rel;
+    c0[15] = const_rel;
+
+    /* 2. Rewire derived C12 if present: C12 = mem_sense + const_channel */
+    if (out_info->has_c12_rewire) {
+        uint8_t *c12 = work + ch_base + (size_t)out_info->c12_idx * ch_sz;
+        uint8_t *r0  = work + rel_base + (size_t)c12[14] * rel_sz;
+        uint8_t *r1  = work + rel_base + (size_t)c12[15] * rel_sz;
+        r0[1] = out_info->c12_mem_sense;
+        r1[1] = out_info->const_channel;
+        wr_i32(r1 + 2, 4096);
+    }
+
+    /* 3. Scale curr_corr_slope (+6 dword) from 4096 -> 32 (1/128) on discovered class-5 sense channels */
+    for (size_t i = 0; i < out_info->sense_channel_count; ++i) {
+        uint8_t *tc = work + ch_base + (size_t)out_info->sense_channels[i] * ch_sz;
+        if (rd_u32(tc + 6) != 4096u) {
+            free(work);
+            snprintf(err, err_sz, "Unexpected curr_corr_slope=%u on class-5 channel %u (expected 4096)",
+                     rd_u32(tc + 6), out_info->sense_channels[i]);
+            return 0;
+        }
+        wr_u32(tc + 6, 32u);
+    }
+
+    /* 4. Repair tail 8-bit checksum byte at src_len - 1 by subtracting exact edit delta */
+    int32_t delta_sum = 0;
+    for (size_t k = 0; k < src_len - 1; ++k) {
+        delta_sum += (int32_t)work[k] - (int32_t)src[k];
+    }
+    work[src_len - 1] = (uint8_t)(((int32_t)src[src_len - 1] - delta_sum) & 0xFF);
+
+    /* 5. Strip any pre-legacy prefix and excise intervening EFI GOP gap */
+    size_t after_legacy = out_info->legacy_base + out_info->legacy_len;
+    size_t tail_start   = after_legacy + out_info->efi_gap;
+    size_t tail_len     = src_len - tail_start;
+    size_t final_len    = out_info->legacy_len + tail_len;
+    if (final_len > MAX_REG_VBIOS_SIZE) {
+        free(work);
+        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds 512 KiB (%u) limit",
+                 final_len, MAX_REG_VBIOS_SIZE);
+        return 0;
+    }
+
+    uint8_t *rel = (uint8_t *)malloc(final_len);
+    if (!rel) { free(work); snprintf(err, err_sz, "Out of memory"); return 0; }
+    memcpy(rel, work + out_info->legacy_base, out_info->legacy_len);
+    memcpy(rel + out_info->legacy_len, work + tail_start, tail_len);
+    free(work);
+
+    *out_buf = rel;
+    *out_len = final_len;
+    return 1;
+}
+
+/* ---------------- Registry & PnP GPU Discovery ---------------- */
+
+typedef struct {
+    wchar_t subkey_name[64];
+    wchar_t full_reg_subkey[256];
+    wchar_t instance_id[256];
+    wchar_t matching_id[256];
+    uint16_t pci_vid;
+    uint16_t pci_did;
+    uint16_t subsys_vid;
+    uint16_t subsys_did;
+} gpu_reg_target_t;
+
+static int find_nvidia_gpu_registry_target(uint16_t target_did, gpu_reg_target_t *out, char *err, size_t err_sz) {
+    memset(out, 0, sizeof(*out));
+    HDEVINFO devs = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, L"PCI", NULL, DIGCF_PRESENT);
+    if (devs == INVALID_HANDLE_VALUE) {
+        snprintf(err, err_sz, "SetupDiGetClassDevsW failed (%lu)", GetLastError());
+        return 0;
+    }
+
+    int matches = 0;
+    SP_DEVINFO_DATA did_data;
+    did_data.cbSize = sizeof(did_data);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(devs, i, &did_data); ++i) {
+        wchar_t inst[256] = {0}, drv[128] = {0}, hwid[512] = {0};
+        if (!SetupDiGetDeviceInstanceIdW(devs, &did_data, inst, 256, NULL)) continue;
+        if (!wcsstr(inst, L"VEN_10DE") && !wcsstr(inst, L"ven_10de")) continue;
+        if (!SetupDiGetDeviceRegistryPropertyW(devs, &did_data, SPDRP_DRIVER, NULL, (PBYTE)drv, sizeof(drv), NULL)) continue;
+        SetupDiGetDeviceRegistryPropertyW(devs, &did_data, SPDRP_HARDWAREID, NULL, (PBYTE)hwid, sizeof(hwid), NULL);
+
+        const wchar_t *bs = wcsrchr(drv, L'\\');
+        const wchar_t *sub = bs ? (bs + 1) : drv;
+        wchar_t dev_pat[32];
+        _snwprintf(dev_pat, 32, L"DEV_%04X", target_did);
+        if (target_did != 0 && !wcsstr(inst, dev_pat) && !wcsstr(hwid, dev_pat)) continue;
+
+        /* Verify registry key exists & read MatchingDeviceId */
+        wchar_t full_sub[256];
+        _snwprintf(full_sub, 256, L"%s\\%s", DISPLAY_CLASS_REG_PATH, sub);
+        HKEY hk = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, full_sub, 0, KEY_READ, &hk) != ERROR_SUCCESS) continue;
+        wchar_t mid[256] = {0};
+        DWORD msz = sizeof(mid);
+        RegQueryValueExW(hk, L"MatchingDeviceId", NULL, NULL, (PBYTE)mid, &msz);
+        RegCloseKey(hk);
+
+        wcsncpy(out->subkey_name, sub, 63);
+        wcsncpy(out->full_reg_subkey, full_sub, 255);
+        wcsncpy(out->instance_id, inst, 255);
+        wcsncpy(out->matching_id, mid, 255);
+        ++matches;
+        break;
+    }
+    SetupDiDestroyDeviceInfoList(devs);
+
+    if (matches == 0) {
+        snprintf(err, err_sz, "No active NVIDIA PCI display device found via SetupAPI");
+        return 0;
+    }
+    return 1;
+}
+
+static int reg_get_vbios_info(const wchar_t *full_subkey, int *out_exists, char out_sha256[65], size_t *out_bytes) {
+    *out_exists = 0;
+    out_sha256[0] = '\0';
+    *out_bytes = 0;
+    HKEY hk = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, full_subkey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return 0;
+    DWORD type = 0, sz = 0;
+    LONG rc = RegQueryValueExW(hk, L"vbios", NULL, &type, NULL, &sz);
+    if (rc == ERROR_SUCCESS && sz > 0 && sz <= 4 * 1024 * 1024) {
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        if (buf) {
+            if (RegQueryValueExW(hk, L"vbios", NULL, &type, buf, &sz) == ERROR_SUCCESS && type == REG_BINARY) {
+                *out_exists = 1;
+                *out_bytes = sz;
+                sha256_hex(buf, sz, out_sha256);
+            }
+            free(buf);
+        }
+    }
+    RegCloseKey(hk);
+    return 1;
+}
+
+static int restart_gpu_device_pnp(const wchar_t *instance_id, char *out_log, size_t out_log_sz) {
+    wchar_t cmd[512];
+    _snwprintf(cmd, 512, L"pnputil.exe /restart-device \"%s\"", instance_id);
+    DWORD exit_code = 1;
+    if (!run_cmd_capture_w(cmd, &exit_code, out_log, out_log_sz)) return 0;
+    return exit_code == 0;
+}
+
+static void delete_scheduled_task_quiet(const wchar_t *task_name) {
+    wchar_t cmd[256];
+    DWORD code = 0;
+    char buf[512];
+    _snwprintf(cmd, 256, L"schtasks.exe /Delete /TN \"%s\" /F", task_name);
+    run_cmd_capture_w(cmd, &code, buf, sizeof(buf));
+}
+
+static int create_rollback_tasks(const wchar_t *exe_path) {
+    wchar_t cmd[1024];
+    char out[1024];
+    DWORD code = 1;
+
+    /* 1. Boot rollback task (SYSTEM @ONSTART) */
+    _snwprintf(cmd, 1024,
+        L"schtasks.exe /Create /TN \"%s\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"\\\"%s\\\" rollback --auto\"",
+        TASK_ROLLBACK_BOOT, exe_path);
+    if (!run_cmd_capture_w(cmd, &code, out, sizeof(out)) || code != 0) return 0;
+
+    /* 2. Dead-man timer task (+2 minutes from now) */
+    SYSTEMTIME st;
+    FILETIME ft;
+    ULARGE_INTEGER uli;
+    GetLocalTime(&st);
+    SystemTimeToFileTime(&st, &ft);
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    uli.QuadPart += 120ULL * 10000000ULL;
+    ft.dwLowDateTime = uli.LowPart;
+    ft.dwHighDateTime = uli.HighPart;
+    FileTimeToSystemTime(&ft, &st);
+
+    _snwprintf(cmd, 1024,
+        L"schtasks.exe /Create /TN \"%s\" /SC ONCE /ST %02u:%02u /SD %04u/%02u/%02u /RU SYSTEM /RL HIGHEST /F /TR \"\\\"%s\\\" rollback --auto\"",
+        TASK_ROLLBACK_TIMER, st.wHour, st.wMinute, st.wYear, st.wMonth, st.wDay, exe_path);
+    if (!run_cmd_capture_w(cmd, &code, out, sizeof(out)) || code != 0) {
+        delete_scheduled_task_quiet(TASK_ROLLBACK_BOOT);
+        return 0;
+    }
+    return 1;
+}
+
+static void clear_rollback_tasks(void) {
+    delete_scheduled_task_quiet(TASK_ROLLBACK_TIMER);
+    delete_scheduled_task_quiet(TASK_ROLLBACK_BOOT);
+}
+
+/* ---------------- Hardware & Live Snapshot Gatherer ---------------- */
+
+typedef struct {
+    smbios_info_t smbios;
+    int is_dell_platform;
+
+    int nvapi_ok;
+    void *nvapi_gpu;
+    char gpu_name[128];
+    char vbios_ver[128];
+    uint32_t dev_id;
+    uint32_t subsys_id;
+    uint16_t pci_vid;
+    uint16_t pci_did;
+    uint16_t subsys_vid;
+    uint16_t subsys_did;
+    int is_ampere_mobile;
+    uint8_t *live_vbios;
+    size_t live_vbios_len;
+    char live_vbios_sha256[65];
+
+    int nvml_ok;
+    char driver_ver[64];
+    uint32_t power_mw;
+    uint32_t limit_mw;
+    uint32_t temp_c;
+    uint32_t gfx_mhz;
+    uint32_t mem_mhz;
+    uint64_t event_reasons;
+
+    int reg_found;
+    gpu_reg_target_t reg;
+    int reg_vbios_exists;
+    char reg_vbios_sha256[65];
+    size_t reg_vbios_bytes;
+
+    int vbios_parsed;
+    vbios_analysis_t analysis;
+    char analysis_err[256];
+} live_gpu_ctx_t;
+
+static int gather_live_context(live_gpu_ctx_t *ctx) {
+    memset(ctx, 0, sizeof(*ctx));
+    read_smbios_info(&ctx->smbios);
+
+    nvapi_api_t nvapi;
+    if (load_nvapi(&nvapi)) {
+        void *gpus[64] = {0};
+        uint32_t gcnt = 0;
+        if (nvapi.enum_gpus(gpus, &gcnt) == 0 && gcnt > 0) {
+            for (uint32_t i = 0; i < gcnt; ++i) {
+                uint32_t did = 0, ss = 0, rev = 0, ext = 0;
+                if (nvapi.get_pci(gpus[i], &did, &ss, &rev, &ext) == 0 && (did & 0xFFFFu) == TARGET_VENDOR_NVIDIA) {
+                    ctx->nvapi_ok   = 1;
+                    ctx->nvapi_gpu  = gpus[i];
+                    ctx->dev_id     = did;
+                    ctx->subsys_id  = ss;
+                    ctx->pci_vid    = (uint16_t)(did & 0xFFFFu);
+                    ctx->pci_did    = (uint16_t)(did >> 16);
+                    ctx->subsys_vid = (uint16_t)(ss & 0xFFFFu);
+                    ctx->subsys_did = (uint16_t)(ss >> 16);
+                    if (nvapi.get_name) nvapi.get_name(gpus[i], ctx->gpu_name);
+                    if (nvapi.get_vbios_ver) nvapi.get_vbios_ver(gpus[i], ctx->vbios_ver);
+
+                    uint8_t *tmp = (uint8_t *)malloc(NVAPI_VBIOS_MAX_BUF);
+                    if (tmp) {
+                        nvapi_vbios_image_t img;
+                        img.version = 0x00020010u;
+                        img.size    = NVAPI_VBIOS_MAX_BUF;
+                        img.buffer  = tmp;
+                        if (nvapi.get_vbios_image(gpus[i], &img) == 0 && img.size > 0 && img.size <= NVAPI_VBIOS_MAX_BUF) {
+                            ctx->live_vbios = (uint8_t *)malloc(img.size);
+                            if (ctx->live_vbios) {
+                                memcpy(ctx->live_vbios, tmp, img.size);
+                                ctx->live_vbios_len = img.size;
+                                sha256_hex(ctx->live_vbios, ctx->live_vbios_len, ctx->live_vbios_sha256);
+                                ctx->vbios_parsed = analyze_vbios(
+                                    ctx->live_vbios, ctx->live_vbios_len,
+                                    &ctx->analysis, ctx->analysis_err, sizeof(ctx->analysis_err));
+                            }
+                        }
+                        free(tmp);
+                    }
+                    break;
+                }
+            }
+        }
+        FreeLibrary(nvapi.mod);
+    }
+
+    ctx->is_dell_platform =
+        (str_icontains(ctx->smbios.sys_manufacturer, "Dell") ||
+         str_icontains(ctx->smbios.sys_manufacturer, "Alienware") ||
+         ctx->subsys_vid == SUBSYS_VENDOR_DELL);
+
+    ctx->is_ampere_mobile =
+        (ctx->nvapi_ok && ctx->pci_vid == TARGET_VENDOR_NVIDIA &&
+         ctx->pci_did >= AMPERE_DEV_MIN && ctx->pci_did <= AMPERE_DEV_MAX);
+
+    nvml_api_t nvml;
+    if (load_nvml(&nvml)) {
+        uint32_t cnt = 0;
+        if (nvml.get_driver_ver) nvml.get_driver_ver(ctx->driver_ver, sizeof(ctx->driver_ver));
+        if (nvml.get_count(&cnt) == 0 && cnt > 0) {
+            void *dev = NULL;
+            if (nvml.get_handle(0, &dev) == 0) {
+                ctx->nvml_ok = 1;
+                if (nvml.get_power) nvml.get_power(dev, &ctx->power_mw);
+                if (nvml.get_power_limit) nvml.get_power_limit(dev, &ctx->limit_mw);
+                if (nvml.get_temp) nvml.get_temp(dev, 0, &ctx->temp_c);
+                if (nvml.get_clock) {
+                    nvml.get_clock(dev, 0, &ctx->gfx_mhz);
+                    nvml.get_clock(dev, 2, &ctx->mem_mhz);
+                }
+                if (nvml.get_reasons) nvml.get_reasons(dev, &ctx->event_reasons);
+            }
+        }
+        if (nvml.shutdown) nvml.shutdown();
+        FreeLibrary(nvml.mod);
+    }
+
+    char reg_err[256];
+    if (find_nvidia_gpu_registry_target(ctx->pci_did, &ctx->reg, reg_err, sizeof(reg_err))) {
+        ctx->reg_found = 1;
+        reg_get_vbios_info(ctx->reg.full_reg_subkey, &ctx->reg_vbios_exists,
+                           ctx->reg_vbios_sha256, &ctx->reg_vbios_bytes);
+    }
+    return ctx->nvapi_ok;
+}
+
+static void free_live_context(live_gpu_ctx_t *ctx) {
+    if (ctx->live_vbios) { free(ctx->live_vbios); ctx->live_vbios = NULL; }
+}
+
+/* ---------------- Subcommands ---------------- */
+
+static int cmd_diagnose(void) {
+    live_gpu_ctx_t ctx;
+    gather_live_context(&ctx);
+
+    printf("=================================================================\n");
+    printf(" Dell NVIDIA RTX 30-Series 210 MHz Diagnostic Report (Read-Only)\n");
+    printf("=================================================================\n");
+    printf("System Manufacturer : %s\n", ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)");
+    printf("System Product      : %s\n", ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)");
+    printf("System BIOS         : %s (%s)\n", ctx.smbios.bios_version, ctx.smbios.bios_vendor);
+    printf("Dell Platform Gate  : %s\n", ctx.is_dell_platform ? "PASS" : "FAIL (non-Dell subsystem/manufacturer)");
+
+    if (!ctx.nvapi_ok) {
+        printf("\n[ERROR] No NVIDIA GPU detected via nvapi64.dll.\n");
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    printf("\n--- GPU & Driver ---\n");
+    printf("GPU Name            : %s\n", ctx.gpu_name);
+    printf("PCI Vendor:Device   : %04X:%04X (Subsys %04X:%04X)\n",
+           ctx.pci_vid, ctx.pci_did, ctx.subsys_vid, ctx.subsys_did);
+    printf("Ampere GA10x Gate   : %s\n", ctx.is_ampere_mobile ? "PASS" : "FAIL (outside 0x2410..0x25FF)");
+    printf("Driver Version      : %s\n", ctx.nvml_ok ? ctx.driver_ver : "(NVML unavailable)");
+    printf("Live VBIOS Version  : %s\n", ctx.vbios_ver);
+    printf("Live VBIOS Size     : %zu bytes\n", ctx.live_vbios_len);
+    printf("Live VBIOS SHA-256  : %s\n", ctx.live_vbios_sha256);
+
+    if (ctx.nvml_ok) {
+        int sw_pwr_cap = (ctx.event_reasons & 0x0000000000000004ULL) != 0;
+        printf("\n--- Live Telemetry (NVML) ---\n");
+        printf("Core / Memory Clock : %u MHz / %u MHz\n", ctx.gfx_mhz, ctx.mem_mhz);
+        printf("Temperature         : %u C\n", ctx.temp_c);
+        printf("Reported Power      : %.2f W (Limit: %.2f W)\n", ctx.power_mw / 1000.0, ctx.limit_mw / 1000.0);
+        printf("SW Power Cap Flag   : %s (reasons=0x%llx)\n",
+               sw_pwr_cap ? "ACTIVE" : "Not Active", (unsigned long long)ctx.event_reasons);
+    }
+
+    if (ctx.reg_found) {
+        printf("\n--- Windows Registry & PnP ---\n");
+        printf("PnP InstanceId      : %ls\n", ctx.reg.instance_id);
+        printf("Registry Key        : HKLM\\%ls\n", ctx.reg.full_reg_subkey);
+        if (ctx.reg_vbios_exists) {
+            printf("Registry 'vbios'    : PRESENT (%zu bytes, SHA-256: %s)\n",
+                   ctx.reg_vbios_bytes, ctx.reg_vbios_sha256);
+        } else {
+            printf("Registry 'vbios'    : Absent (running stock hardware VBIOS)\n");
+        }
+    }
+
+    printf("\n--- VBIOS Power Topology Analysis ---\n");
+    if (ctx.vbios_parsed) {
+        const vbios_analysis_t *a = &ctx.analysis;
+        printf("Legacy ROM          : base=0x%zx len=%zu bytes\n", a->legacy_base, a->legacy_len);
+        printf("EFI GOP Gap         : %zu bytes\n", a->efi_gap);
+        printf("Power Budget / Topo : 0x%zx / 0x%zx (TGP row=%u -> ch=%u)\n",
+               a->budget_offset, a->topo_offset, a->tgp_row, a->tgp_channel);
+        printf("C0 Relations        : [%u..%u], constant rail ch=%u\n",
+               a->c0_rel_first, a->c0_rel_last, a->const_channel);
+        printf("Class-5 Sense Ch    :");
+        for (size_t i = 0; i < a->sense_channel_count; ++i) {
+            printf(" ch[%u](slope=%d)", a->sense_channels[i], a->sense_slopes[i]);
+        }
+        printf("\nC12 Rewire Match    : %s", a->has_c12_rewire ? "YES" : "No");
+        if (a->has_c12_rewire) printf(" (ch[%u] using sense ch[%u])", a->c12_idx, a->c12_mem_sense);
+        printf("\nFix Status          : %s\n",
+               a->already_patched ? "SLOPE FIX ALREADY ACTIVE IN LIVE VBIOS" : "UNPATCHED STOCK VBIOS");
+    } else {
+        printf("Parse Failed        : %s\n", ctx.analysis_err);
+    }
+
+    free_live_context(&ctx);
+    return 0;
+}
+
+static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path) {
+    size_t in_len = 0;
+    uint8_t *in_buf = read_file_bytes_w(in_path, &in_len);
+    if (!in_buf) {
+        fprintf(stderr, "ERROR: Failed to read %ls\n", in_path);
+        return 1;
+    }
+    char in_sha[65], out_sha[65], err[256];
+    sha256_hex(in_buf, in_len, in_sha);
+
+    uint8_t *out_buf = NULL;
+    size_t out_len = 0;
+    vbios_analysis_t info;
+    if (!patch_and_relocate_vbios(in_buf, in_len, &out_buf, &out_len, &info, err, sizeof(err))) {
+        fprintf(stderr, "ERROR: %s\n", err);
+        free(in_buf);
+        return 1;
+    }
+    if (!write_file_bytes_w(out_path, out_buf, out_len)) {
+        fprintf(stderr, "ERROR: Failed to write %ls\n", out_path);
+        free(in_buf);
+        free(out_buf);
+        return 1;
+    }
+    sha256_hex(out_buf, out_len, out_sha);
+    printf("Input  : %zu bytes (SHA-256: %s)\n", in_len, in_sha);
+    printf("Output : %zu bytes (SHA-256: %s)\n", out_len, out_sha);
+    printf("Patches: ch[%u] rel[%u..%u]->const ch[%u]; slopes:",
+           info.tgp_channel, info.c0_rel_first, info.c0_rel_last, info.const_channel);
+    for (size_t i = 0; i < info.sense_channel_count; ++i) {
+        printf(" ch[%u](%d->32)", info.sense_channels[i], info.sense_slopes[i]);
+    }
+    if (info.has_c12_rewire) printf("; ch[%u](ch[%u]+ch[%u])", info.c12_idx, info.c12_mem_sense, info.const_channel);
+    printf("\n");
+    free(in_buf);
+    free(out_buf);
+    return 0;
+}
+
+static int cmd_rollback(int is_auto) {
+    if (!is_running_as_admin()) {
+        fprintf(stderr, "ERROR: Administrator privileges required for rollback.\n");
+        return 1;
+    }
+    live_gpu_ctx_t ctx;
+    gather_live_context(&ctx);
+    if (!ctx.reg_found) {
+        /* Fallback scan of all 00xx keys under DISPLAY_CLASS_REG_PATH with NVIDIA MatchingDeviceId */
+        HKEY root = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, DISPLAY_CLASS_REG_PATH, 0, KEY_READ, &root) == ERROR_SUCCESS) {
+            for (DWORD i = 0; i < 64; ++i) {
+                wchar_t sub[16], full[256];
+                _snwprintf(sub, 16, L"%04lu", i);
+                _snwprintf(full, 256, L"%s\\%s", DISPLAY_CLASS_REG_PATH, sub);
+                HKEY sk = NULL;
+                if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, full, 0, KEY_READ | KEY_SET_VALUE, &sk) == ERROR_SUCCESS) {
+                    wchar_t mid[256] = {0};
+                    DWORD msz = sizeof(mid);
+                    if (RegQueryValueExW(sk, L"MatchingDeviceId", NULL, NULL, (PBYTE)mid, &msz) == ERROR_SUCCESS &&
+                        (wcsstr(mid, L"ven_10de") || wcsstr(mid, L"VEN_10DE"))) {
+                        RegDeleteValueW(sk, L"vbios");
+                    }
+                    RegCloseKey(sk);
+                }
+            }
+            RegCloseKey(root);
+        }
+    } else {
+        HKEY sk = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ctx.reg.full_reg_subkey, 0, KEY_SET_VALUE, &sk) == ERROR_SUCCESS) {
+            LONG del = RegDeleteValueW(sk, L"vbios");
+            RegCloseKey(sk);
+            printf("Removed registry 'vbios' override (rc=%ld).\n", del);
+        }
+    }
+
+    clear_rollback_tasks();
+
+    if (ctx.reg_found) {
+        char log[2048];
+        printf("Restarting GPU %ls back to stock VBIOS...\n", ctx.reg.instance_id);
+        if (!restart_gpu_device_pnp(ctx.reg.instance_id, log, sizeof(log))) {
+            fprintf(stderr, "WARNING: pnputil restart returned non-zero (%s). Reboot Windows to unload override.\n", log);
+        } else {
+            printf("GPU restarted cleanly back to stock.\n");
+        }
+    }
+    (void)is_auto;
+    free_live_context(&ctx);
+    return 0;
+}
+
+static int cmd_apply(void) {
+    if (!is_running_as_admin()) {
+        fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
+        return 1;
+    }
+    int has_bat = 0, pct = -1;
+    if (!is_ac_power_online(&has_bat, &pct)) {
+        fprintf(stderr, "ERROR: AC power adapter must be plugged in before applying GPU override.\n");
+        return 1;
+    }
+
+    live_gpu_ctx_t ctx;
+    gather_live_context(&ctx);
+    if (!ctx.nvapi_ok || !ctx.is_dell_platform || !ctx.is_ampere_mobile || !ctx.reg_found) {
+        fprintf(stderr, "ERROR: Hardware gate failed (Dell=%d, NVIDIA=%d, AmpereMobile=%d, Reg=%d).\n",
+                ctx.is_dell_platform, ctx.nvapi_ok, ctx.is_ampere_mobile, ctx.reg_found);
+        free_live_context(&ctx);
+        return 1;
+    }
+    if (ctx.reg_vbios_exists) {
+        fprintf(stderr, "ERROR: Registry key already has a 'vbios' override (%zu bytes, SHA-256=%s). Disable it first.\n",
+                ctx.reg_vbios_bytes, ctx.reg_vbios_sha256);
+        free_live_context(&ctx);
+        return 1;
+    }
+    if (!ctx.vbios_parsed || ctx.analysis.already_patched) {
+        fprintf(stderr, "ERROR: Cannot build patch from live VBIOS (%s).\n",
+                ctx.analysis.already_patched ? "already patched" : ctx.analysis_err);
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    uint8_t *patched = NULL;
+    size_t patched_len = 0;
+    vbios_analysis_t pinfo;
+    char err[256];
+    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, &patched, &patched_len, &pinfo, err, sizeof(err))) {
+        fprintf(stderr, "ERROR: Patch failed: %s\n", err);
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    char patched_sha[65];
+    sha256_hex(patched, patched_len, patched_sha);
+
+    wchar_t exe_path[MAX_PATH], exe_dir[MAX_PATH], bak_dir[MAX_PATH], bak_file[MAX_PATH], pat_file[MAX_PATH];
+    GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+    get_exe_dir_w(exe_dir, MAX_PATH);
+    _snwprintf(bak_dir, MAX_PATH, L"%s\\backups", exe_dir);
+    ensure_dir_w(bak_dir);
+    _snwprintf(bak_file, MAX_PATH, L"%s\\stock-vbios-backup.bin", bak_dir);
+    _snwprintf(pat_file, MAX_PATH, L"%s\\patched-relocated-vbios.bin", bak_dir);
+
+    if (!write_file_bytes_w(bak_file, ctx.live_vbios, ctx.live_vbios_len) ||
+        !write_file_bytes_w(pat_file, patched, patched_len)) {
+        fprintf(stderr, "ERROR: Failed to write backup files in %ls\n", bak_dir);
+        free(patched);
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    printf("Stock VBIOS backed up (%zu bytes, SHA-256: %s)\n", ctx.live_vbios_len, ctx.live_vbios_sha256);
+    printf("Patched VBIOS built  (%zu bytes, SHA-256: %s)\n", patched_len, patched_sha);
+
+    printf("Registering dead-man + boot rollback tasks...\n");
+    if (!create_rollback_tasks(exe_path)) {
+        fprintf(stderr, "ERROR: Failed to register Windows scheduled rollback tasks; aborting before registry write.\n");
+        free(patched);
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    HKEY sk = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ctx.reg.full_reg_subkey, 0, KEY_READ | KEY_SET_VALUE, &sk) != ERROR_SUCCESS) {
+        fprintf(stderr, "ERROR: Cannot open GPU registry key for write.\n");
+        clear_rollback_tasks();
+        free(patched);
+        free_live_context(&ctx);
+        return 1;
+    }
+    LONG wrc = RegSetValueExW(sk, L"vbios", 0, REG_BINARY, patched, (DWORD)patched_len);
+    RegCloseKey(sk);
+    if (wrc != ERROR_SUCCESS) {
+        fprintf(stderr, "ERROR: RegSetValueExW failed (%ld).\n", wrc);
+        clear_rollback_tasks();
+        free(patched);
+        free_live_context(&ctx);
+        return 1;
+    }
+
+    int ex = 0; char rsha[65]; size_t rbytes = 0;
+    reg_get_vbios_info(ctx.reg.full_reg_subkey, &ex, rsha, &rbytes);
+    if (!ex || strcmp(rsha, patched_sha) != 0) {
+        fprintf(stderr, "ERROR: Registry readback mismatch! Rolling back.\n");
+        free(patched);
+        free_live_context(&ctx);
+        cmd_rollback(1);
+        return 1;
+    }
+
+    char pnplog[2048];
+    printf("Restarting GPU device (screen may flicker briefly)...\n");
+    if (!restart_gpu_device_pnp(ctx.reg.instance_id, pnplog, sizeof(pnplog))) {
+        fprintf(stderr, "ERROR: GPU device restart failed (%s). Auto-rolling back!\n", pnplog);
+        free(patched);
+        free_live_context(&ctx);
+        cmd_rollback(1);
+        return 1;
+    }
+
+    free(patched);
+    free_live_context(&ctx);
+
+    Sleep(1500);
+    live_gpu_ctx_t post;
+    gather_live_context(&post);
+    int verified = (post.nvapi_ok && strcmp(post.live_vbios_sha256, patched_sha) == 0);
+    printf("Post-restart NVAPI readback: %s (SHA-256=%s, power=%.2fW, clk=%u MHz)\n",
+           verified ? "MATCH" : "MISMATCH",
+           post.live_vbios_sha256,
+           post.nvml_ok ? (post.power_mw / 1000.0) : -1.0,
+           post.nvml_ok ? post.gfx_mhz : 0);
+    free_live_context(&post);
+
+    if (!verified) {
+        fprintf(stderr, "ERROR: Driver did not load the override VBIOS. Rolling back.\n");
+        cmd_rollback(1);
+        return 1;
+    }
+
+    printf("\n=================================================================\n");
+    printf(" CONFIRMATION REQUIRED (Dead-man timer armed!)\n");
+    printf(" Type YES and press Enter within 60 seconds to keep the fix.\n");
+    printf(" If your display is unusable or you wait, it auto-rolls back.\n");
+    printf("=================================================================\n");
+    printf("Keep fix? (type YES): ");
+    fflush(stdout);
+
+    /* Wait up to 60s for stdin input using WaitForSingleObject on console input */
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD start_tick = GetTickCount();
+    char line[64] = {0};
+    size_t lpos = 0;
+    int confirmed = 0;
+    while (GetTickCount() - start_tick < 60000u) {
+        if (WaitForSingleObject(hIn, 250) == WAIT_OBJECT_0) {
+            if (fgets(line, sizeof(line), stdin)) {
+                size_t n = strlen(line);
+                while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+                for (size_t i = 0; i < n; ++i) line[i] = (char)toupper((unsigned char)line[i]);
+                if (strcmp(line, "YES") == 0) confirmed = 1;
+                break;
+            }
+            (void)lpos;
+        }
+    }
+
+    if (confirmed) {
+        clear_rollback_tasks();
+        printf("\nSUCCESS: Override confirmed and dead-man timers removed.\n");
+        printf("NEXT IMPORTANT STEP: Use ab-clean-curve.exe / MSI Afterburner to cap GPU voltage (e.g., 800-850 mV).\n");
+        return 0;
+    } else {
+        printf("\nNo confirmation received — rolling back automatically...\n");
+        return cmd_rollback(1);
+    }
+}
+
+static int cmd_guard_loop(void) {
+    nvml_api_t nvml;
+    if (!load_nvml(&nvml) || !nvml.get_temp) return 1;
+
+    wchar_t exe_dir[MAX_PATH], log_path[MAX_PATH];
+    get_exe_dir_w(exe_dir, MAX_PATH);
+    _snwprintf(log_path, MAX_PATH, L"%s\\backups\\thermal-guard.log", exe_dir);
+
+    int hot_streak = 0;
+    for (;;) {
+        void *dev = NULL;
+        uint32_t temp = 0;
+        if (nvml.get_handle(0, &dev) == 0 && nvml.get_temp(dev, 0, &temp) == 0) {
+            if (temp >= 87u) {
+                if (++hot_streak >= 5) {
+                    FILE *fp = _wfopen(log_path, L"a");
+                    if (fp) {
+                        fprintf(fp, "THERMAL GUARD TRIGGERED at %u C (5 samples). Removing registry vbios override.\n", temp);
+                        fclose(fp);
+                    }
+                    cmd_rollback(1);
+                    break;
+                }
+            } else {
+                hot_streak = 0;
+            }
+        }
+        Sleep(3000);
+    }
+    if (nvml.shutdown) nvml.shutdown();
+    FreeLibrary(nvml.mod);
+    return 0;
+}
+
+static int cmd_toggle_guard(int enable) {
+    if (!is_running_as_admin()) {
+        fprintf(stderr, "ERROR: Administrator rights required.\n");
+        return 1;
+    }
+    if (!enable) {
+        delete_scheduled_task_quiet(TASK_THERMAL_GUARD);
+        printf("Thermal watchdog task (%ls) removed.\n", TASK_THERMAL_GUARD);
+        return 0;
+    }
+    wchar_t exe_path[MAX_PATH], cmd[1024];
+    GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+    _snwprintf(cmd, 1024,
+        L"schtasks.exe /Create /TN \"%s\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"\\\"%s\\\" guard-loop\"",
+        TASK_THERMAL_GUARD, exe_path);
+    char out[1024];
+    DWORD code = 1;
+    if (!run_cmd_capture_w(cmd, &code, out, sizeof(out)) || code != 0) {
+        fprintf(stderr, "ERROR: Failed to register thermal guard task (%s)\n", out);
+        return 1;
+    }
+    printf("Thermal watchdog enabled (polls NVML every 3s; auto-rolls back if GPU >= 87 C for 15s).\n");
+    return 0;
+}
+
+static void print_usage(void) {
+    printf("dell-nv-210mhz-fix.exe — Dell RTX 30-Series 210 MHz Power-Slope Workaround\n\n");
+    printf("Usage:\n");
+    printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
+    printf("  dell-nv-210mhz-fix.exe diagnose              Read-only GPU + VBIOS topology check\n");
+    printf("  dell-nv-210mhz-fix.exe apply                 Apply override + GPU restart + 60s rollback guard (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe build-offline <in.bin> <out.bin>   Patch & relocate a ROM offline\n");
+}
+
+int wmain(int argc, wchar_t **argv) {
+    if (argc >= 2) {
+        if (_wcsicmp(argv[1], L"diagnose") == 0) return cmd_diagnose();
+        if (_wcsicmp(argv[1], L"apply") == 0) return cmd_apply();
+        if (_wcsicmp(argv[1], L"rollback") == 0) {
+            int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
+            return cmd_rollback(is_auto);
+        }
+        if (_wcsicmp(argv[1], L"guard-loop") == 0) return cmd_guard_loop();
+        if (_wcsicmp(argv[1], L"enable-guard") == 0) return cmd_toggle_guard(1);
+        if (_wcsicmp(argv[1], L"disable-guard") == 0) return cmd_toggle_guard(0);
+        if (_wcsicmp(argv[1], L"build-offline") == 0 && argc >= 4) {
+            return cmd_build_offline(argv[2], argv[3]);
+        }
+        print_usage();
+        return 1;
+    }
+
+    for (;;) {
+        printf("\n=== Dell RTX 30-Series 210 MHz Fix (%s) ===\n",
+               is_running_as_admin() ? "Administrator" : "Standard User");
+        printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
+        printf("2. Apply 210 MHz Slope Fix (with 60s Auto-Rollback)\n");
+        printf("3. Disable Fix & Restore Stock VBIOS\n");
+        printf("4. Enable 87 C Thermal Watchdog\n");
+        printf("5. Disable Thermal Watchdog\n");
+        printf("Q. Quit\n");
+        printf("Choice: ");
+        fflush(stdout);
+
+        char buf[32] = {0};
+        if (!fgets(buf, sizeof(buf), stdin)) break;
+        char c = (char)toupper((unsigned char)buf[0]);
+        if (c == 'Q') break;
+        if (c == '1') {
+            cmd_diagnose();
+        } else if (c == '2' || c == '3' || c == '4' || c == '5') {
+            if (!is_running_as_admin()) {
+                printf("Requesting Administrator elevation...\n");
+                const wchar_t *arg = (c == '2') ? L"apply" :
+                                     (c == '3') ? L"rollback" :
+                                     (c == '4') ? L"enable-guard" : L"disable-guard";
+                if (!relaunch_as_admin(arg)) {
+                    printf("Elevation declined or failed.\n");
+                }
+            } else {
+                if (c == '2') cmd_apply();
+                else if (c == '3') cmd_rollback(0);
+                else if (c == '4') cmd_toggle_guard(1);
+                else cmd_toggle_guard(0);
+            }
+        }
+    }
+    pause_if_interactive();
+    return 0;
+}
+
+int main(void) {
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    int rc = wmain(argc, argv);
+    if (argv) LocalFree(argv);
+    return rc;
+}

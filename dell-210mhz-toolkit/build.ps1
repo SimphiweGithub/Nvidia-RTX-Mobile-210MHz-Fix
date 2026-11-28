@@ -1,0 +1,72 @@
+$ErrorActionPreference = 'Stop'
+
+$kitRoot = $PSScriptRoot
+$srcDir  = Join-Path $kitRoot 'src'
+$binDir  = Join-Path $kitRoot 'bin'
+if (-not (Test-Path -LiteralPath $binDir)) { New-Item -ItemType Directory -Path $binDir | Out-Null }
+
+$zig = Get-Command zig -ErrorAction Stop
+Write-Host "Using Zig: $($zig.Source)"
+
+$cflags = @('-target', 'x86_64-windows-gnu', '-std=c11', '-O2', '-s', '-Wall', '-Wextra', '-Werror')
+
+$targets = @(
+    @{ Name = 'dell-nv-210mhz-fix.exe'; Src = 'dell_nv_210mhz_fix.c'; Libs = @('-lsetupapi', '-ladvapi32', '-lshell32') },
+    @{ Name = 'ab-clean-curve.exe';     Src = 'ab_clean_curve.c';     Libs = @('-ladvapi32', '-lshell32', '-lm') }
+)
+
+foreach ($t in $targets) {
+    $inFile  = Join-Path $srcDir $t.Src
+    $outFile = Join-Path $binDir $t.Name
+    Write-Host "Compiling $($t.Name)..."
+    & zig cc @cflags $inFile -o $outFile @($t.Libs)
+    if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $($t.Name)" }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $outFile).Hash
+    $len  = (Get-Item -LiteralPath $outFile).Length
+    Write-Host "  OK -> $outFile ($len bytes, SHA-256: $hash)"
+}
+
+Write-Host "`n=== Running GPU Verification Suite (Offline + Read-Only Live) ==="
+
+# Test 1: Exact byte-for-byte VBIOS equivalence against proven Dell G15 5510 relocated slope payload
+$stockRom = Join-Path $kitRoot '..\evidence\runs\nvapi-running-vbios-20261109.bin'
+$expectedRelocHash = '8BCEBB313011F95CF879751BF11685E58495CE02C2A7D3F946CD60B5C4754153'
+if (Test-Path -LiteralPath $stockRom) {
+    $tmpOut = Join-Path $env:TEMP 'test-dell-nv-210mhz-reloc.bin'
+    if (Test-Path -LiteralPath $tmpOut) { Remove-Item -LiteralPath $tmpOut -Force }
+    & (Join-Path $binDir 'dell-nv-210mhz-fix.exe') build-offline $stockRom $tmpOut
+    if ($LASTEXITCODE -ne 0) { throw 'build-offline failed' }
+    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpOut).Hash
+    $actualLen  = (Get-Item -LiteralPath $tmpOut).Length
+    Remove-Item -LiteralPath $tmpOut -Force
+    if ($actualHash -ne $expectedRelocHash -or $actualLen -ne 516608) {
+        throw "VBIOS relocation mismatch! got $actualLen bytes $actualHash, expected 516608 bytes $expectedRelocHash"
+    }
+    Write-Host "[PASS] Test 1: build-offline matches proven relocated VBIOS byte-for-byte (516,608 B, $actualHash)"
+} else {
+    Write-Host "[SKIP] Test 1: Local reference ROM not found on this machine."
+}
+
+# Test 2: Live read-only GPU diagnosis
+& (Join-Path $binDir 'dell-nv-210mhz-fix.exe') diagnose
+if ($LASTEXITCODE -ne 0) { throw 'diagnose failed' }
+Write-Host "[PASS] Test 2: dell-nv-210mhz-fix diagnose completed (read-only)"
+
+# Test 3: Live read-only Afterburner inspect + offline temp build
+& (Join-Path $binDir 'ab-clean-curve.exe') inspect
+if ($LASTEXITCODE -ne 0) { throw 'ab-clean-curve inspect failed' }
+
+$liveCfg = 'C:\Program Files (x86)\MSI Afterburner\Profiles\VEN_10DE&DEV_2520&SUBSYS_0A641028&REV_A1&BUS_1&DEV_0&FN_0.cfg'
+if (Test-Path -LiteralPath $liveCfg) {
+    $tmpAbDir = Join-Path $env:TEMP 'test-ab-profiles'
+    if (Test-Path -LiteralPath $tmpAbDir) { Remove-Item -LiteralPath $tmpAbDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $tmpAbDir | Out-Null
+    Copy-Item -LiteralPath $liveCfg -Destination (Join-Path $tmpAbDir 'VEN_10DE&DEV_2520&SUBSYS_0A641028&REV_A1&BUS_1&DEV_0&FN_0.cfg')
+    & (Join-Path $binDir 'ab-clean-curve.exe') build --profiles-dir $tmpAbDir --slot 5 --mv 850 --mhz 1850 --mem-mhz 300
+    if ($LASTEXITCODE -ne 0) { throw 'offline ab-clean-curve build failed' }
+    if (-not (Test-Path -LiteralPath (Join-Path $tmpAbDir 'Profile5.cfg'))) { throw 'Profile5.cfg marker missing' }
+    Remove-Item -LiteralPath $tmpAbDir -Recurse -Force
+    $testBak = Join-Path $binDir 'backups'
+    if (Test-Path -LiteralPath $testBak) { Remove-Item -LiteralPath $testBak -Recurse -Force }
+    Write-Host "[PASS] Test 3: ab-clean-curve live inspect & offline build passed"
+}
