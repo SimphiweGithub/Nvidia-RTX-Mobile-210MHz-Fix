@@ -13,7 +13,16 @@ Standalone Windows executables and C11 source tools for **Dell / Alienware lapto
 
 - **Platform:** Dell / Alienware laptops by default (`SMBIOS Dell/Alienware` or PCI Subsystem Vendor `0x1028`). **Non-Dell RTX 30-series (`GA10x`) laptops** whose live VBIOS passes `diagnose`'s strict power-topology check are supported via explicit opt-in (`apply --allow-non-dell` or confirming the prompt in interactive Option `2`).
 - **GPU:** NVIDIA RTX 30-series Mobile (`GA10x` PCI Device IDs `0x2410–0x25FF`: RTX 3050 / 3050 Ti / 3060 / 3070 / 3070 Ti / 3080 / 3080 Ti Laptop GPU)
-- **OS / Driver:** Windows 10/11 x64, NVIDIA R510+ through R610+ drivers (R621+ opt-in verification via NVAPI readback)
+- **OS / Driver:** Windows 10/11 x64, NVIDIA R510+ through R621+ drivers (verified on `610.62` and `621.24`)
+
+### Confirmed Working Systems
+
+| Laptop | GPU & PCI ID | Driver | Before → After (`@ 850 mV` flat cap) |
+| :--- | :--- | :--- | :--- |
+| **Dell G15 5510** *(default)* | RTX 3060 Laptop (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
+| **Hansung TFG5577XG** *(non-Dell opt-in)* | RTX 3070 Laptop (`GA104`, `10DE:249D`, Subsys `1D05:1113`) | `621.24` | `624 W / 210 MHz` → **`1,710 MHz @ 850 mV`** (`95%` load, `70.7 °C` GPU / `77.1 °C` hotspot) |
+
+> **Related diagnosis (Issue #1):** An **ASUS TUF F15 (`FX506HCB`, RTX 3050 `GA107`)** also reported the identical `752.673 W` / `22.715 V` broken rail fault signature while keeping live `NVVDD` output telemetry.
 
 > [!WARNING]
 > **Critical Thermal & Power Safety Notice:**

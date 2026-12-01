@@ -1,15 +1,24 @@
 # RTX 3060 laptop: power telemetry and boost investigation
 
-This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near 210 MHz on a modern NVIDIA driver, and ships a standalone Windows toolkit that dynamically applies the slope workaround and clean voltage-capped Afterburner curves on affected Dell / Alienware RTX 30-series laptops.
+This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near 210 MHz on a modern NVIDIA driver, and ships a standalone Windows toolkit that dynamically applies the slope workaround and clean voltage-capped Afterburner curves on affected RTX 30-series laptops.
 
-## Standalone Dell RTX 30-Series Toolkit (`dell-210mhz-toolkit/`)
+## Standalone RTX 30-Series Toolkit (`dell-210mhz-toolkit/`)
 
-For Dell / Alienware laptops (`GA10x` RTX 3050 / 3060 / 3070 / 3080 Mobile) hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
+For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`GA10x`) laptops** via explicit opt-in (`--allow-non-dell` or confirming interactive Option `2`) — hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
 
 - **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), patches `C0` + `class-5` current-correction slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
 - **[`ab-clean-curve.exe`](dell-210mhz-toolkit/bin/ab-clean-curve.exe)** — Clean MSI Afterburner VF-curve generator (`1,702 MHz @ 800 mV` Cool / `1,850 MHz @ 850 mV` Balanced / Custom) built directly from `[Profile1]` stock data so you avoid the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot.
 
 **Start here for the toolkit:** [Toolkit README](dell-210mhz-toolkit/README.md) • [Guide 01 — 210 MHz Fix](dell-210mhz-toolkit/docs/01-DELL-NVIDIA-210MHZ-FIX.md) • [Guide 02 — Clean Afterburner Curve](dell-210mhz-toolkit/docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
+
+### Confirmed Working Systems
+
+| Laptop | GPU & PCI ID | Driver | Before → After (`@ 850 mV` flat cap) |
+| :--- | :--- | :--- | :--- |
+| **Dell G15 5510** *(default)* | RTX 3060 Laptop (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
+| **Hansung TFG5577XG** *(non-Dell opt-in)* | RTX 3070 Laptop (`GA104`, `10DE:249D`, Subsys `1D05:1113`) | `621.24` | `624 W / 210 MHz` → **`1,710 MHz @ 850 mV`** (`95%` load, `70.7 °C` GPU / `77.1 °C` hotspot) |
+
+> **Related diagnosis (Issue #1):** An **ASUS TUF F15 (`FX506HCB`, RTX 3050 `GA107`)** also reported the identical `752.673 W` / `22.715 V` broken rail fault signature while keeping live `NVVDD` output telemetry.
 
 ---
 
