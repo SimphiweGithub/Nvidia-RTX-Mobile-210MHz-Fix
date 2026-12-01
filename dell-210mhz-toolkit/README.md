@@ -11,9 +11,9 @@ Standalone Windows executables and C11 source tools for **Dell / Alienware lapto
 
 ## Supported Hardware
 
-- **Platform:** Dell / Alienware laptops (`SMBIOS Dell/Alienware` or PCI Subsystem Vendor `0x1028`)
+- **Platform:** Dell / Alienware laptops by default (`SMBIOS Dell/Alienware` or PCI Subsystem Vendor `0x1028`). **Non-Dell RTX 30-series (`GA10x`) laptops** whose live VBIOS passes `diagnose`'s strict power-topology check are supported via explicit opt-in (`apply --allow-non-dell` or confirming the prompt in interactive Option `2`).
 - **GPU:** NVIDIA RTX 30-series Mobile (`GA10x` PCI Device IDs `0x2410–0x25FF`: RTX 3050 / 3050 Ti / 3060 / 3070 / 3070 Ti / 3080 / 3080 Ti Laptop GPU)
-- **OS / Driver:** Windows 10/11 x64, NVIDIA R510+ through R610+ drivers
+- **OS / Driver:** Windows 10/11 x64, NVIDIA R510+ through R610+ drivers (R621+ opt-in verification via NVAPI readback)
 
 > [!WARNING]
 > **Critical Thermal & Power Safety Notice:**

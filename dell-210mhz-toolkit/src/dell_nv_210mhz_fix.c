@@ -831,7 +831,9 @@ static int cmd_diagnose(void) {
     printf("System Manufacturer : %s\n", ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)");
     printf("System Product      : %s\n", ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)");
     printf("System BIOS         : %s (%s)\n", ctx.smbios.bios_version, ctx.smbios.bios_vendor);
-    printf("Dell Platform Gate  : %s\n", ctx.is_dell_platform ? "PASS" : "FAIL (non-Dell subsystem/manufacturer)");
+    printf("Dell Platform Gate  : %s\n",
+           ctx.is_dell_platform ? "PASS"
+                                : "NON-DELL (opt-in supported via --allow-non-dell if topology passes)");
 
     if (!ctx.nvapi_ok) {
         printf("\n[ERROR] No NVIDIA GPU detected via nvapi64.dll.\n");
@@ -988,7 +990,7 @@ static int cmd_rollback(int is_auto) {
     return 0;
 }
 
-static int cmd_apply(void) {
+static int cmd_apply(int allow_non_dell) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -1001,11 +1003,29 @@ static int cmd_apply(void) {
 
     live_gpu_ctx_t ctx;
     gather_live_context(&ctx);
-    if (!ctx.nvapi_ok || !ctx.is_dell_platform || !ctx.is_ampere_mobile || !ctx.reg_found) {
-        fprintf(stderr, "ERROR: Hardware gate failed (Dell=%d, NVIDIA=%d, AmpereMobile=%d, Reg=%d).\n",
-                ctx.is_dell_platform, ctx.nvapi_ok, ctx.is_ampere_mobile, ctx.reg_found);
+    if (!ctx.nvapi_ok || !ctx.is_ampere_mobile || !ctx.reg_found) {
+        fprintf(stderr, "ERROR: Hardware gate failed (NVIDIA=%d, AmpereMobile=%d, Reg=%d).\n",
+                ctx.nvapi_ok, ctx.is_ampere_mobile, ctx.reg_found);
         free_live_context(&ctx);
         return 1;
+    }
+    if (!ctx.is_dell_platform) {
+        if (!allow_non_dell) {
+            fprintf(stderr,
+                    "ERROR: Non-Dell system detected (%s %s, Subsys %04X:%04X).\n"
+                    "       Run with --allow-non-dell (or interactive menu Option 2) after confirming\n"
+                    "       'diagnose' shows a clean UNPATCHED STOCK VBIOS topology match.\n",
+                    ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)",
+                    ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)",
+                    ctx.subsys_vid, ctx.subsys_did);
+            free_live_context(&ctx);
+            return 1;
+        }
+        printf("[WARN] Non-Dell Ampere Mobile opt-in enabled (%s %s, Subsys %04X:%04X).\n"
+               "       Proceeding with strict VBIOS topology checks and 60s auto-rollback.\n",
+               ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)",
+               ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)",
+               ctx.subsys_vid, ctx.subsys_did);
     }
     if (ctx.reg_vbios_exists) {
         fprintf(stderr, "ERROR: Registry key already has a 'vbios' override (%zu bytes, SHA-256=%s). Disable it first.\n",
@@ -1216,11 +1236,11 @@ static int cmd_toggle_guard(int enable) {
 }
 
 static void print_usage(void) {
-    printf("dell-nv-210mhz-fix.exe — Dell RTX 30-Series 210 MHz Power-Slope Workaround\n\n");
+    printf("dell-nv-210mhz-fix.exe — RTX 30-Series 210 MHz Power-Slope Workaround\n\n");
     printf("Usage:\n");
     printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
     printf("  dell-nv-210mhz-fix.exe diagnose              Read-only GPU + VBIOS topology check\n");
-    printf("  dell-nv-210mhz-fix.exe apply                 Apply override + GPU restart + 60s rollback guard (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell]  Apply override + GPU restart + 60s rollback (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
@@ -1230,7 +1250,10 @@ static void print_usage(void) {
 int wmain(int argc, wchar_t **argv) {
     if (argc >= 2) {
         if (_wcsicmp(argv[1], L"diagnose") == 0) return cmd_diagnose();
-        if (_wcsicmp(argv[1], L"apply") == 0) return cmd_apply();
+        if (_wcsicmp(argv[1], L"apply") == 0) {
+            int allow_non_dell = (argc >= 3 && _wcsicmp(argv[2], L"--allow-non-dell") == 0);
+            return cmd_apply(allow_non_dell);
+        }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
             return cmd_rollback(is_auto);
@@ -1263,18 +1286,54 @@ int wmain(int argc, wchar_t **argv) {
         if (c == 'Q') break;
         if (c == '1') {
             cmd_diagnose();
-        } else if (c == '2' || c == '3' || c == '4' || c == '5') {
+        } else if (c == '2') {
+            live_gpu_ctx_t pre;
+            gather_live_context(&pre);
+            int allow_non_dell = 0;
+            if (!pre.is_dell_platform) {
+                if (!pre.nvapi_ok || !pre.is_ampere_mobile || !pre.vbios_parsed || pre.analysis.already_patched) {
+                    printf("\n[ERROR] Cannot apply on this non-Dell system (%s).\n",
+                           !pre.nvapi_ok ? "no NVIDIA GPU via NVAPI" :
+                           !pre.is_ampere_mobile ? "not an Ampere Mobile GPU (0x2410..0x25FF)" :
+                           pre.analysis.already_patched ? "slope fix already active" :
+                           pre.analysis_err);
+                    free_live_context(&pre);
+                    continue;
+                }
+                printf("\n[WARN] Non-Dell Ampere Mobile laptop detected (%s %s, Subsys %04X:%04X).\n"
+                       "       VBIOS power topology matches. Continue with experimental non-Dell override\n"
+                       "       (60s auto-rollback armed)? [y/N]: ",
+                       pre.smbios.sys_manufacturer[0] ? pre.smbios.sys_manufacturer : "(unknown)",
+                       pre.smbios.sys_product[0] ? pre.smbios.sys_product : "(unknown)",
+                       pre.subsys_vid, pre.subsys_did);
+                fflush(stdout);
+                char ans[32] = {0};
+                if (!fgets(ans, sizeof(ans), stdin) || toupper((unsigned char)ans[0]) != 'Y') {
+                    printf("Aborted.\n");
+                    free_live_context(&pre);
+                    continue;
+                }
+                allow_non_dell = 1;
+            }
+            free_live_context(&pre);
             if (!is_running_as_admin()) {
                 printf("Requesting Administrator elevation...\n");
-                const wchar_t *arg = (c == '2') ? L"apply" :
-                                     (c == '3') ? L"rollback" :
+                if (!relaunch_as_admin(allow_non_dell ? L"apply --allow-non-dell" : L"apply")) {
+                    printf("Elevation declined or failed.\n");
+                }
+            } else {
+                cmd_apply(allow_non_dell);
+            }
+        } else if (c == '3' || c == '4' || c == '5') {
+            if (!is_running_as_admin()) {
+                printf("Requesting Administrator elevation...\n");
+                const wchar_t *arg = (c == '3') ? L"rollback" :
                                      (c == '4') ? L"enable-guard" : L"disable-guard";
                 if (!relaunch_as_admin(arg)) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
-                if (c == '2') cmd_apply();
-                else if (c == '3') cmd_rollback(0);
+                if (c == '3') cmd_rollback(0);
                 else if (c == '4') cmd_toggle_guard(1);
                 else cmd_toggle_guard(0);
             }
