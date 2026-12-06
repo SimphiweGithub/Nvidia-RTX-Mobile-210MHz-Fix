@@ -17,6 +17,7 @@ For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`G
 | :--- | :--- | :--- | :--- |
 | **Dell G15 5510** *(default)* | RTX 3060 Laptop (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
 | **Hansung TFG5577XG** *(non-Dell opt-in)* | RTX 3070 Laptop (`GA104`, `10DE:249D`, Subsys `1D05:1113`) | `621.24` | `624 W / 210 MHz` → **`1,710 MHz @ 850 mV`** (`95%` load, `70.7 °C` GPU / `77.1 °C` hotspot) |
+| **ASUS TUF Gaming F17 (`FX706HEB`)** *(non-Dell opt-in)* | RTX 3050 Ti Laptop (`GA107`, `10DE:25A0`, Subsys `1043:142C`) | `576.80` | `752.7 W / 210–308 MHz` → **`1,800 MHz @ 850 mV`** (`~6.1 W` spoofed, full boost restored) |
 
 > **Related diagnosis (Issue #1):** An **ASUS TUF F15 (`FX506HCB`, RTX 3050 `GA107`)** also reported the identical `752.673 W` / `22.715 V` broken rail fault signature while keeping live `NVVDD` output telemetry.
 
