@@ -74,3 +74,9 @@ The [GPU-Z specification screenshot](evidence/screenshots/highlights/03-gpu-spec
 Some scripts and records are retained as investigation history. A script's presence does not mean it is a supported installer or safe to run on a different GPU. Existing paths are kept in place because the switch and research scripts refer to them.
 
 I've only tested this on driver 610.62 on a rtx 3060 laptop gpu with a i7-10870h laptop name is dell 15 5510
+
+## License
+
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). This project is 100% free and open source; any modified or redistributed versions must remain open source under GPLv3.
+
+**GPU Power-Telemetry & Thermal Safety Disclaimer:** `dell-nv-210mhz-fix` modifies GPU power-topology current-correction slopes in a Windows driver registry override (not permanent VBIOS flash) to bypass a faulty frozen-power telemetry lock (`~752 W` / `210 MHz` SW Power Cap). Because reported board power is intentionally scaled down (`~6.1 W`), stock TGP/power-limit throttling is altered. Users must apply a flat voltage/frequency cap (via `ab-clean-curve` / MSI Afterburner) and monitor GPU temperatures on AC power.

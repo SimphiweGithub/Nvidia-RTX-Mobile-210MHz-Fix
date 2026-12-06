@@ -46,3 +46,9 @@ Zero external dependencies — compiles cleanly with [Zig](https://ziglang.org/)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
+
+## License
+
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). Free and open source; modified or redistributed versions must remain open source under GPLv3.
+
+**GPU Power-Telemetry & Thermal Safety Disclaimer:** `dell-nv-210mhz-fix` modifies GPU power-topology current-correction slopes in a Windows driver registry override (not permanent VBIOS flash) to bypass a faulty frozen-power telemetry lock. Because reported board power is intentionally scaled down (`~6.1 W`), stock TGP/power-limit throttling is altered; users must pair it with a flat voltage/frequency cap (`ab-clean-curve` / MSI Afterburner) and monitor GPU temperatures on AC power.
