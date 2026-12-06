@@ -80,3 +80,7 @@ I've only tested this on driver 610.62 on a rtx 3060 laptop gpu with a i7-10870h
 Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). This project is 100% free and open source; any modified or redistributed versions must remain open source under GPLv3.
 
 **GPU Power-Telemetry & Thermal Safety Disclaimer:** `dell-nv-210mhz-fix` modifies GPU power-topology current-correction slopes in a Windows driver registry override (not permanent VBIOS flash) to bypass a faulty frozen-power telemetry lock (`~752 W` / `210 MHz` SW Power Cap). Because reported board power is intentionally scaled down (`~6.1 W`), stock TGP/power-limit throttling is altered. Users must apply a flat voltage/frequency cap (via `ab-clean-curve` / MSI Afterburner) and monitor GPU temperatures on AC power.
+
+## Support
+
+This project is and will always remain **100% free and open source (GPL-3.0)**. If it saved your laptop from a motherboard replacement and you'd like to say thanks, optional support is welcome via **[GitHub Sponsors](https://github.com/sponsors/SimphiweGithub)**.
