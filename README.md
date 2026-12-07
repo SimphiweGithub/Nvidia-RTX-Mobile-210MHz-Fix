@@ -1,3 +1,11 @@
+# [EXPERIMENTAL BRANCH: `experimental/rtx-40-ada`] NVIDIA RTX Mobile `210 MHz` (`752 W`) Fix
+
+> [!WARNING]
+> **Experimental RTX 40-Series (`AD10x` Mobile) Branch:** Relocated RTX 4050/4060/4070/4080/4090 Mobile VBIOS images (`~575 KiB`) exceed the classic `512 KiB` (`524,288 B`) registry ceiling used on Turing/Ampere and await live hardware confirmation that Ada drivers accept a `1 MiB` (`REG_BINARY vbios`) override.
+> - **Offline verification (`build-offline`):** Passed `6/6` across ASUS, MSI, and Clevo RTX `4050 / 4060 / 4070 / 4080 / 4090 Mobile` VBIOS images (`v2.1 Full Live Telemetry + GPU Chip + PWR_SRC`).
+> - **How to test safely:** Run `dell-nv-210mhz-fix.exe diagnose --report` first, then `dell-nv-210mhz-fix.exe apply --allow-experimental-ada` (plus `--allow-non-dell` if non-Dell) with **60-second dead-man rollback** armed. Report results in a GitHub Issue!
+> - **Looking for stable Turing (`RTX 20` / `GTX 1660 Ti`) & Ampere (`RTX 30`)?** Switch back to [`main` / Latest Release (`v2.2.0`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest).
+
 # NVIDIA RTX Mobile `210 MHz` (`752 W` Power Telemetry) Fix & Investigation
 
 > **[Download Latest Release (`v2.2.0` standalone `.zip`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no need to clone the full `evidence/` archive.

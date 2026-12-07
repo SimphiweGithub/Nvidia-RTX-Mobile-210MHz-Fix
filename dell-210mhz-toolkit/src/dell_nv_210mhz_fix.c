@@ -22,8 +22,9 @@
 #define SUBSYS_VENDOR_DELL   0x1028u
 #define AMPERE_DEV_MIN       0x2410u
 #define AMPERE_DEV_MAX       0x25FFu
-#define MAX_REG_VBIOS_SIZE   0x80000u  /* 512 KiB driver registry buffer cap */
-#define NVAPI_VBIOS_MAX_BUF  0xFA000u
+#define MAX_REG_VBIOS_SIZE     0x80000u  /* 512 KiB driver registry buffer cap (Turing/Ampere) */
+#define MAX_REG_VBIOS_SIZE_ADA 0x100000u /* 1 MiB experimental driver registry buffer cap (Ada AD10x) */
+#define NVAPI_VBIOS_MAX_BUF    0x100000u
 
 static int is_ampere_mobile_did(uint16_t did) {
     return (did >= AMPERE_DEV_MIN && did <= AMPERE_DEV_MAX);
@@ -34,6 +35,18 @@ static int is_turing_mobile_did(uint16_t did) {
     return ((did >= 0x1E90u && did <= 0x1EF7u) ||
             (did >= 0x1F10u && did <= 0x1F55u) ||
             did == 0x2191u || did == 0x21D1u);
+}
+
+static int is_ada_mobile_did(uint16_t did) {
+    /* Ada Lovelace Mobile (AD10x: RTX 4050/4060/4070/4080/4090 Laptop GPU) */
+    switch (did) {
+        case 0x2717u: case 0x2757u: case 0x27A0u: case 0x27E0u:
+        case 0x2820u: case 0x2860u: case 0x28A0u: case 0x28A1u:
+        case 0x28E0u: case 0x28E1u:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 static const wchar_t *DISPLAY_CLASS_REG_PATH =
@@ -784,10 +797,11 @@ static int patch_and_relocate_vbios(
     size_t tail_start   = after_legacy + out_info->efi_gap;
     size_t tail_len     = eff_len - tail_start;
     size_t final_len    = out_info->legacy_len + tail_len;
-    if (final_len > MAX_REG_VBIOS_SIZE) {
+    size_t max_sz = is_ada_mobile_did(out_info->pci_device) ? MAX_REG_VBIOS_SIZE_ADA : MAX_REG_VBIOS_SIZE;
+    if (final_len > max_sz) {
         free(work);
-        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds 512 KiB (%u) limit",
-                 final_len, MAX_REG_VBIOS_SIZE);
+        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds %u KiB (%zu) limit",
+                 final_len, (unsigned)(max_sz / 1024u), max_sz);
         return 0;
     }
 
@@ -1093,6 +1107,7 @@ typedef struct {
     uint16_t subsys_did;
     int is_ampere_mobile;
     int is_turing_mobile;
+    int is_ada_mobile;
     int is_supported_mobile;
     uint8_t *live_vbios;
     size_t live_vbios_len;
@@ -1176,7 +1191,9 @@ static int gather_live_context(live_gpu_ctx_t *ctx) {
         (ctx->nvapi_ok && ctx->pci_vid == TARGET_VENDOR_NVIDIA && is_ampere_mobile_did(ctx->pci_did));
     ctx->is_turing_mobile =
         (ctx->nvapi_ok && ctx->pci_vid == TARGET_VENDOR_NVIDIA && is_turing_mobile_did(ctx->pci_did));
-    ctx->is_supported_mobile = (ctx->is_ampere_mobile || ctx->is_turing_mobile);
+    ctx->is_ada_mobile =
+        (ctx->nvapi_ok && ctx->pci_vid == TARGET_VENDOR_NVIDIA && is_ada_mobile_did(ctx->pci_did));
+    ctx->is_supported_mobile = (ctx->is_ampere_mobile || ctx->is_turing_mobile || ctx->is_ada_mobile);
 
     nvml_api_t nvml;
     if (load_nvml(&nvml)) {
@@ -1271,7 +1288,7 @@ static int cmd_diagnose(int report_mode) {
     }
 
     printf("=================================================================\n");
-    printf(" NVIDIA RTX Mobile 210 MHz Diagnostic Report v2.2 (Read-Only)\n");
+    printf(" NVIDIA RTX Mobile 210 MHz Diagnostic v2.2-ada-exp (Read-Only)\n");
     printf("=================================================================\n");
     printf("System Manufacturer : %s\n", ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)");
     printf("System Product      : %s\n", ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)");
@@ -1293,6 +1310,7 @@ static int cmd_diagnose(int report_mode) {
     printf("Mobile GPU Gate     : %s\n",
            ctx.is_ampere_mobile ? "PASS (Ampere GA10x Mobile)" :
            ctx.is_turing_mobile ? "PASS (Turing TU10x/TU116 Mobile — opt-in via --allow-turing)" :
+           ctx.is_ada_mobile    ? "EXPERIMENTAL PASS (Ada AD10x Mobile — opt-in via --allow-experimental-ada)" :
                                   "FAIL (unsupported PCI Device ID)");
     printf("Driver Version      : %s\n", ctx.nvml_ok ? ctx.driver_ver : "(NVML unavailable)");
     printf("Live VBIOS Version  : %s\n", ctx.vbios_ver);
@@ -1519,7 +1537,7 @@ static int cmd_rollback(int is_auto) {
     return 0;
 }
 
-static int cmd_apply(int allow_non_dell, int allow_turing, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
+static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -1549,6 +1567,21 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int force_static_6w, 
             return 1;
         }
         printf("[WARN] Turing Mobile opt-in enabled (%s, %04X:%04X). 60s auto-rollback armed.\n",
+               ctx.gpu_name, ctx.pci_vid, ctx.pci_did);
+    }
+    if (ctx.is_ada_mobile) {
+        if (!allow_ada) {
+            fprintf(stderr,
+                    "ERROR: Experimental Ada Mobile GPU detected (%s, %04X:%04X).\n"
+                    "       RTX 40-series relocated VBIOS images (~562 KiB) exceed the classic 512 KiB cap\n"
+                    "       and await live hardware confirmation of the 1 MiB registry override ceiling.\n"
+                    "       Pass --allow-experimental-ada (or confirm interactive Option 2) with 60s rollback.\n",
+                    ctx.gpu_name, ctx.pci_vid, ctx.pci_did);
+            free_live_context(&ctx);
+            return 1;
+        }
+        printf("[WARN] EXPERIMENTAL Ada Mobile opt-in enabled (%s, %04X:%04X, 1 MiB registry cap).\n"
+               "       60s dead-man auto-rollback armed.\n",
                ctx.gpu_name, ctx.pci_vid, ctx.pci_did);
     }
     if (!ctx.is_dell_platform) {
@@ -1807,12 +1840,12 @@ static int parse_weight_pct_w(const wchar_t *s, int *out_pct) {
 }
 
 static void print_usage(void) {
-    printf("dell-nv-210mhz-fix.exe — NVIDIA RTX Mobile 210 MHz Workaround (v2.2 Live NVVDD TGP)\n\n");
+    printf("dell-nv-210mhz-fix.exe — NVIDIA RTX Mobile 210 MHz Workaround (v2.2-ada-exp)\n\n");
     printf("Usage:\n");
     printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
     printf("  dell-nv-210mhz-fix.exe diagnose [--report]   Read-only check (--report prints anonymized Markdown)\n");
     printf("  dell-nv-210mhz-fix.exe check-reapply         Exit 0 if override active, 2 if absent/wiped by driver update\n");
-    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--allow-turing] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
+    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--allow-turing] [--allow-experimental-ada] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
     printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
@@ -1832,10 +1865,11 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (_wcsicmp(argv[1], L"check-reapply") == 0) return cmd_check_reapply();
         if (_wcsicmp(argv[1], L"apply") == 0) {
-            int allow_non_dell = 0, allow_turing = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
             for (int i = 2; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--allow-non-dell") == 0) allow_non_dell = 1;
                 else if (_wcsicmp(argv[i], L"--allow-turing") == 0) allow_turing = 1;
+                else if (_wcsicmp(argv[i], L"--allow-experimental-ada") == 0) allow_ada = 1;
                 else if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
                 else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
                     if (!parse_weight_pct_w(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
@@ -1843,7 +1877,7 @@ int wmain(int argc, wchar_t **argv) {
                     if (!parse_weight_pct_w(argv[++i], &nvvdd_pct)) { fprintf(stderr, "ERROR: --nvvdd-weight must be 50..250.\n"); return 1; }
                 } else { print_usage(); return 1; }
             }
-            return cmd_apply(allow_non_dell, allow_turing, force_static_6w, msvdd_pct, nvvdd_pct);
+            return cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, msvdd_pct, nvvdd_pct);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -1872,10 +1906,10 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     for (;;) {
-        printf("\n=== NVIDIA RTX Mobile 210 MHz Fix v2.2 (%s) ===\n",
+        printf("\n=== NVIDIA RTX Mobile 210 MHz Fix v2.2-ada-exp (%s) ===\n",
                is_running_as_admin() ? "Administrator" : "Standard User");
         printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
-        printf("2. Apply 210 MHz Fix (v2.2 Full Live Telemetry + Auto-Fallback, 60s Rollback)\n");
+        printf("2. Apply 210 MHz Fix (v2.2-ada-exp Live Telemetry + Auto-Fallback, 60s Rollback)\n");
         printf("3. Disable Fix & Restore Stock VBIOS\n");
         printf("4. Enable 87 C Thermal Watchdog\n");
         printf("5. Disable Thermal Watchdog\n");
@@ -1894,26 +1928,28 @@ int wmain(int argc, wchar_t **argv) {
             int force_static_6w = (c == '6');
             live_gpu_ctx_t pre;
             gather_live_context(&pre);
-            int allow_non_dell = 0, allow_turing = 0;
-            if (!pre.is_dell_platform || pre.is_turing_mobile) {
+            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0;
+            if (!pre.is_dell_platform || pre.is_turing_mobile || pre.is_ada_mobile) {
                 if (!pre.nvapi_ok || !pre.is_supported_mobile || !pre.vbios_parsed || pre.analysis.already_patched) {
                     printf("\n[ERROR] Cannot apply on this system (%s).\n",
                            !pre.nvapi_ok ? "no NVIDIA GPU via NVAPI" :
-                           !pre.is_supported_mobile ? "unsupported GPU (requires RTX 30 / RTX 20 / GTX 1660 Ti Mobile)" :
+                           !pre.is_supported_mobile ? "unsupported GPU (requires RTX 40 [exp] / 30 / 20 / GTX 1660 Ti Mobile)" :
                            pre.analysis.already_patched ? "fix already active" :
                            pre.analysis_err);
                     free_live_context(&pre);
                     continue;
                 }
                 printf("\n[WARN] %s %s detected (%s %s, %04X:%04X, Subsys %04X:%04X).\n"
-                       "       VBIOS power topology matches. Continue with opt-in override\n"
+                       "       VBIOS power topology matches%s. Continue with opt-in override\n"
                        "       (60s auto-rollback armed)? [y/N]: ",
                        pre.is_dell_platform ? "Dell" : "Non-Dell",
+                       pre.is_ada_mobile ? "EXPERIMENTAL Ada Mobile" :
                        pre.is_turing_mobile ? "Turing Mobile" : "Ampere Mobile",
                        pre.smbios.sys_manufacturer[0] ? pre.smbios.sys_manufacturer : "(unknown)",
                        pre.smbios.sys_product[0] ? pre.smbios.sys_product : "(unknown)",
                        pre.pci_vid, pre.pci_did,
-                       pre.subsys_vid, pre.subsys_did);
+                       pre.subsys_vid, pre.subsys_did,
+                       pre.is_ada_mobile ? " (EXPERIMENTAL 1 MiB Ada registry cap — awaiting live confirm)" : "");
                 fflush(stdout);
                 char ans[32] = {0};
                 if (!fgets(ans, sizeof(ans), stdin) || toupper((unsigned char)ans[0]) != 'Y') {
@@ -1923,19 +1959,21 @@ int wmain(int argc, wchar_t **argv) {
                 }
                 if (!pre.is_dell_platform) allow_non_dell = 1;
                 if (pre.is_turing_mobile) allow_turing = 1;
+                if (pre.is_ada_mobile) allow_ada = 1;
             }
             free_live_context(&pre);
             if (!is_running_as_admin()) {
                 printf("Requesting Administrator elevation...\n");
-                wchar_t elev_args[128] = L"apply";
-                if (allow_non_dell) wcscat_s(elev_args, 128, L" --allow-non-dell");
-                if (allow_turing) wcscat_s(elev_args, 128, L" --allow-turing");
-                if (force_static_6w) wcscat_s(elev_args, 128, L" --static-6w");
+                wchar_t elev_args[192] = L"apply";
+                if (allow_non_dell) wcscat_s(elev_args, 192, L" --allow-non-dell");
+                if (allow_turing) wcscat_s(elev_args, 192, L" --allow-turing");
+                if (allow_ada) wcscat_s(elev_args, 192, L" --allow-experimental-ada");
+                if (force_static_6w) wcscat_s(elev_args, 192, L" --static-6w");
                 if (!relaunch_as_admin(elev_args)) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
-                cmd_apply(allow_non_dell, allow_turing, force_static_6w, 125, 150);
+                cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, 125, 150);
             }
         } else if (c == '3' || c == '4' || c == '5') {
             if (!is_running_as_admin()) {
