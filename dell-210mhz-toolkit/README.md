@@ -1,5 +1,7 @@
 # Dell RTX 30-Series Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit
 
+> **[Download Latest Release (`v2.1.0` `.zip` + `SHA256SUMS.txt`)](https://github.com/SimphiweGithub/Nvidia-rtx-3060-210MHZ-Documentation/releases/latest)** • Sibling fix: **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)**
+
 Standalone Windows executables and C11 source tools for **Dell / Alienware laptops with NVIDIA RTX 30-series (`GA10x`) GPUs** stuck at **`210 MHz` (`SW Power Cap: Active`)** on modern NVIDIA drivers due to frozen implausible board-power telemetry (e.g., `~752.67 W` at desktop idle).
 
 ## Tools Included
@@ -33,12 +35,17 @@ Standalone Windows executables and C11 source tools for **Dell / Alienware lapto
 
 ## Quick Start
 
-1. **Diagnose (Read-Only, No Admin Required):**
+1. **Diagnose or Export Anonymized Issue Report (Read-Only, No Admin Required):**
    ```powershell
    .\bin\dell-nv-210mhz-fix.exe diagnose
+   .\bin\dell-nv-210mhz-fix.exe diagnose --report
    ```
-2. **Apply GPU Fix + Mandatory Clean Undervolt Curve:**
-   - [Guide 01 — Dell NVIDIA 210 MHz Fix (`apply`, `rollback`, Thermal Guard, Safe Mode)](docs/01-DELL-NVIDIA-210MHZ-FIX.md)
+2. **Check If Driver Update Wiped Override (`0` = active, `2` = missing):**
+   ```powershell
+   .\bin\dell-nv-210mhz-fix.exe check-reapply
+   ```
+3. **Apply GPU Fix + Clean Undervolt Curve:**
+   - [Guide 01 — Dell NVIDIA 210 MHz Fix (`apply`, `--msvdd-weight`, `rollback`, Thermal Guard, Safe Mode)](docs/01-DELL-NVIDIA-210MHZ-FIX.md)
    - [Guide 02 — Clean Afterburner Undervolt Curve (`800 mV` / `850 mV`)](docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
 
 ## Building from Source

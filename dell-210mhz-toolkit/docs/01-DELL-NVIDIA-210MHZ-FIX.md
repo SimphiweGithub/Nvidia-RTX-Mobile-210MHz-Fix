@@ -45,6 +45,9 @@ You have this bug if all of the following match:
 ## 4. Reverting & Emergency Safe Mode Recovery
 
 - **Normal uninstall:** Run `bin\dell-nv-210mhz-fix.exe rollback` (or Option `3` in the menu).
+- **After an NVIDIA driver update / clean install:** Clean driver installs clear the `00xx\vbios` registry override. Run `bin\dell-nv-210mhz-fix.exe check-reapply` to check status (exits `0` if active, `2` if absent), then re-run `apply` (or `apply --allow-non-dell`).
+- **Reporting a new laptop or issue:** Run `bin\dell-nv-210mhz-fix.exe diagnose --report` and paste the anonymized Markdown block into a GitHub issue.
+- **Optional live-TGP weight tuning:** Advanced users on different GPU memory/TGP tiers can override the default `125%` `MSVDD` and `150%` `NVVDD` multipliers via `--msvdd-weight <50..250>` and `--nvvdd-weight <50..250>` on `apply` or `build-offline`.
 - **If Windows ever fails to display on boot (Safe Mode recovery):**
   1. Hold **Shift** while clicking Restart (or power-cycle 3 times to enter Windows Recovery) → **Troubleshoot → Advanced options → Startup Settings → Restart → Press `4` (Safe Mode)**.
   2. Open **Command Prompt (Admin)** or PowerShell and delete the `vbios` value (or run `dell-nv-210mhz-fix.exe rollback`):

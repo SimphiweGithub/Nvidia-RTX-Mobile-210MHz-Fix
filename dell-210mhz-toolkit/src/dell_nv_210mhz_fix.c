@@ -187,6 +187,9 @@ typedef struct {
     size_t topo_offset;
     uint8_t tgp_row;
     uint8_t tgp_channel;
+    uint32_t tgp_min_mw;
+    uint32_t tgp_rated_mw;
+    uint32_t tgp_max_mw;
     uint8_t const_channel;
     uint8_t sense_channels[8];
     size_t sense_channel_count;
@@ -352,8 +355,11 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
         snprintf(err, err_sz, "TGP policy row %u has unexpected type/units (0x%02X)", tgp_idx, tgp_row[0]);
         return 0;
     }
-    out->tgp_row     = tgp_idx;
-    out->tgp_channel = tgp_row[1];
+    out->tgp_row      = tgp_idx;
+    out->tgp_channel  = tgp_row[1];
+    out->tgp_min_mw   = rd_u32(tgp_row + 2);
+    out->tgp_rated_mw = rd_u32(tgp_row + 6);
+    out->tgp_max_mw   = rd_u32(tgp_row + 10);
 
     /* Validate Power Topology table v0x20 */
     uint8_t t_ver    = rom[out->topo_offset + 0];
@@ -584,6 +590,8 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
 static int patch_and_relocate_vbios(
     const uint8_t *src, size_t src_len,
     int prefer_live_tgp,
+    int msvdd_pct,
+    int nvvdd_pct,
     uint8_t **out_buf, size_t *out_len,
     vbios_analysis_t *out_info,
     int *out_used_live_tgp,
@@ -592,6 +600,8 @@ static int patch_and_relocate_vbios(
     *out_buf = NULL;
     *out_len = 0;
     if (out_used_live_tgp) *out_used_live_tgp = 0;
+    if (msvdd_pct <= 0) msvdd_pct = 125;
+    if (nvvdd_pct <= 0) nvvdd_pct = 150;
 
     if (!analyze_vbios(src, src_len, out_info, err, err_sz)) return 0;
     if (out_info->already_patched) {
@@ -625,18 +635,21 @@ static int patch_and_relocate_vbios(
         r0[0] = 1; r0[1] = out_info->const_channel; wr_i32(r0 + 2, 4096);
 
         if (out_info->has_msvdd) {
+            int32_t w_ms = (int32_t)((msvdd_pct * 4096 + 50) / 100);
+            int32_t w_nv = (int32_t)((nvvdd_pct * 4096 + 50) / 100);
             uint8_t *r1 = work + rel_base + (size_t)(s + 1) * rel_sz;
             uint8_t *r2 = work + rel_base + (size_t)(s + 2) * rel_sz;
             memset(r1, 0, rel_sz);
             memset(r2, 0, rel_sz);
-            r1[0] = 1; r1[1] = out_info->msvdd_ch; wr_i32(r1 + 2, 5120); /* 1.25x MSVDD */
-            r2[0] = 1; r2[1] = out_info->nvvdd_ch; wr_i32(r2 + 2, 6144); /* 1.50x NVVDD */
+            r1[0] = 1; r1[1] = out_info->msvdd_ch; wr_i32(r1 + 2, w_ms); /* default 1.25x MSVDD */
+            r2[0] = 1; r2[1] = out_info->nvvdd_ch; wr_i32(r2 + 2, w_nv); /* default 1.50x NVVDD */
             c0[14] = (uint8_t)s;
             c0[15] = (uint8_t)(s + 2);
         } else {
+            int32_t w_nv_only = (nvvdd_pct == 150) ? 6554 : (int32_t)((nvvdd_pct * 4096 + 50) / 100);
             uint8_t *r1 = work + rel_base + (size_t)(s + 1) * rel_sz;
             memset(r1, 0, rel_sz);
-            r1[0] = 1; r1[1] = out_info->nvvdd_ch; wr_i32(r1 + 2, 6554); /* 1.60x NVVDD */
+            r1[0] = 1; r1[1] = out_info->nvvdd_ch; wr_i32(r1 + 2, w_nv_only); /* default 1.60x NVVDD */
             c0[14] = (uint8_t)s;
             c0[15] = (uint8_t)(s + 1);
         }
@@ -1152,9 +1165,60 @@ static void free_live_context(live_gpu_ctx_t *ctx) {
 
 /* ---------------- Subcommands ---------------- */
 
-static int cmd_diagnose(void) {
+static int cmd_diagnose(int report_mode) {
     live_gpu_ctx_t ctx;
     gather_live_context(&ctx);
+
+    if (report_mode) {
+        printf("### Diagnostic Report (`dell-nv-210mhz-fix.exe diagnose --report`)\n");
+        printf("- **Laptop:** %s %s (BIOS `%s`)\n",
+               ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)",
+               ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)",
+               ctx.smbios.bios_version);
+        printf("- **Platform Gate:** %s\n", ctx.is_dell_platform ? "Dell/Alienware" : "Non-Dell");
+        if (!ctx.nvapi_ok) {
+            printf("- **GPU:** Not detected via NVAPI\n");
+            free_live_context(&ctx);
+            return 1;
+        }
+        printf("- **GPU:** %s (`%04X:%04X`, Subsys `%04X:%04X`)\n",
+               ctx.gpu_name, ctx.pci_vid, ctx.pci_did, ctx.subsys_vid, ctx.subsys_did);
+        printf("- **Driver / VBIOS:** `%s` / `%s` (`%zu` B)\n",
+               ctx.nvml_ok ? ctx.driver_ver : "unavailable", ctx.vbios_ver, ctx.live_vbios_len);
+        if (ctx.nvml_ok) {
+            printf("- **Live Telemetry:** `%u` MHz / `%u` MHz mem, `%u C`, `%.2f W`, `SW Power Cap: %s` (`0x%llx`)\n",
+                   ctx.gfx_mhz, ctx.mem_mhz, ctx.temp_c, ctx.power_mw / 1000.0,
+                   (ctx.event_reasons & 0x4ULL) ? "ACTIVE" : "Not Active",
+                   (unsigned long long)ctx.event_reasons);
+        }
+        if (ctx.vbios_parsed) {
+            const vbios_analysis_t *a = &ctx.analysis;
+            printf("- **TGP Policy (`pol[%u]->ch[%u]`):** `%.0f / %.0f / %.0f W`, const `ch[%u]`\n",
+                   a->tgp_row, a->tgp_channel,
+                   a->tgp_min_mw / 1000.0, a->tgp_rated_mw / 1000.0, a->tgp_max_mw / 1000.0,
+                   a->const_channel);
+            printf("- **Class-5 Sense:**");
+            for (size_t i = 0; i < a->sense_channel_count; ++i) {
+                printf(" `ch[%u](%d)`", a->sense_channels[i], a->sense_slopes[i]);
+            }
+            printf("\n- **Live Silicon (`class=1`):** ");
+            if (a->has_live_nvvdd) {
+                if (a->has_msvdd) printf("`ch[%u](%d)` + `ch[%u](%d)`", a->msvdd_ch, a->msvdd_slope, a->nvvdd_ch, a->nvvdd_slope);
+                else printf("`ch[%u](%d)`", a->nvvdd_ch, a->nvvdd_slope);
+                printf(", `C12`=%s, free `rel`=%d (cnt=%d)\n",
+                       a->has_c12_rewire ? "YES" : "No", a->free_rel_start, a->free_rel_count);
+            } else {
+                printf("None\n");
+            }
+            printf("- **Status:** `%s`\n",
+                   a->already_patched == 2 ? "V2 LIVE NVVDD TGP" :
+                   a->already_patched == 1 ? "V1 STATIC 6W" : "UNPATCHED STOCK");
+        } else {
+            printf("- **Parse Error:** `%s`\n", ctx.analysis_err);
+        }
+        free_live_context(&ctx);
+        return 0;
+    }
 
     printf("=================================================================\n");
     printf(" Dell NVIDIA RTX 30-Series 210 MHz Diagnostic Report (Read-Only)\n");
@@ -1209,8 +1273,9 @@ static int cmd_diagnose(void) {
         const vbios_analysis_t *a = &ctx.analysis;
         printf("Legacy ROM          : base=0x%zx len=%zu bytes\n", a->legacy_base, a->legacy_len);
         printf("EFI GOP Gap         : %zu bytes\n", a->efi_gap);
-        printf("Power Budget / Topo : 0x%zx / 0x%zx (TGP row=%u -> ch=%u)\n",
-               a->budget_offset, a->topo_offset, a->tgp_row, a->tgp_channel);
+        printf("Power Budget / Topo : 0x%zx / 0x%zx (TGP row=%u -> ch=%u, %.0f/%.0f/%.0f W)\n",
+               a->budget_offset, a->topo_offset, a->tgp_row, a->tgp_channel,
+               a->tgp_min_mw / 1000.0, a->tgp_rated_mw / 1000.0, a->tgp_max_mw / 1000.0);
         printf("C0 Relations        : [%u..%u], constant rail ch=%u\n",
                a->c0_rel_first, a->c0_rel_last, a->const_channel);
         printf("Class-5 Sense Ch    :");
@@ -1256,7 +1321,31 @@ static int cmd_diagnose(void) {
     return 0;
 }
 
-static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, int force_static_6w) {
+static int cmd_check_reapply(void) {
+    live_gpu_ctx_t ctx;
+    gather_live_context(&ctx);
+    if (!ctx.nvapi_ok) {
+        fprintf(stderr, "ERROR: No NVIDIA GPU detected via nvapi64.dll.\n");
+        free_live_context(&ctx);
+        return 1;
+    }
+    if (ctx.vbios_parsed && ctx.analysis.already_patched != 0) {
+        printf("ACTIVE: %s override is active (SHA-256=%s, power=%.2f W, clk=%u MHz).\n",
+               ctx.analysis.already_patched == 2 ? "v2 Live NVVDD TGP" : "v1 Static-6W",
+               ctx.live_vbios_sha256,
+               ctx.nvml_ok ? (ctx.power_mw / 1000.0) : -1.0,
+               ctx.nvml_ok ? ctx.gfx_mhz : 0);
+        free_live_context(&ctx);
+        return 0;
+    }
+    printf("MISSING: Stock hardware VBIOS is active (override absent or wiped by driver update).\n"
+           "         Re-run 'dell-nv-210mhz-fix.exe apply%s' to restore the fix.\n",
+           ctx.is_dell_platform ? "" : " --allow-non-dell");
+    free_live_context(&ctx);
+    return 2;
+}
+
+static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
     size_t in_len = 0;
     uint8_t *in_buf = read_file_bytes_w(in_path, &in_len);
     if (!in_buf) {
@@ -1270,7 +1359,7 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, in
     size_t out_len = 0;
     vbios_analysis_t info;
     int used_live = 0;
-    if (!patch_and_relocate_vbios(in_buf, in_len, !force_static_6w, &out_buf, &out_len, &info, &used_live, err, sizeof(err))) {
+    if (!patch_and_relocate_vbios(in_buf, in_len, !force_static_6w, msvdd_pct, nvvdd_pct, &out_buf, &out_len, &info, &used_live, err, sizeof(err))) {
         fprintf(stderr, "ERROR: %s\n", err);
         free(in_buf);
         return 1;
@@ -1291,13 +1380,14 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, in
     if (used_live) {
         int c0_last = info.free_rel_start + (info.has_msvdd ? 2 : 1);
         if (info.has_msvdd) {
-            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.25x ch[%u]+1.50x ch[%u]",
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+%.2fx ch[%u]+%.2fx ch[%u]",
                    info.tgp_channel, info.free_rel_start, c0_last,
-                   info.const_channel, info.msvdd_ch, info.nvvdd_ch);
+                   info.const_channel, msvdd_pct / 100.0, info.msvdd_ch, nvvdd_pct / 100.0, info.nvvdd_ch);
         } else {
-            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.60x ch[%u]",
+            double nv_f = (nvvdd_pct == 150) ? 1.60 : (nvvdd_pct / 100.0);
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+%.2fx ch[%u]",
                    info.tgp_channel, info.free_rel_start, c0_last,
-                   info.const_channel, info.nvvdd_ch);
+                   info.const_channel, nv_f, info.nvvdd_ch);
         }
         if (used_live == 2 && info.chip_channel_count > 0) {
             printf("; chip ");
@@ -1376,7 +1466,7 @@ static int cmd_rollback(int is_auto) {
     return 0;
 }
 
-static int cmd_apply(int allow_non_dell, int force_static_6w) {
+static int cmd_apply(int allow_non_dell, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -1431,7 +1521,7 @@ static int cmd_apply(int allow_non_dell, int force_static_6w) {
     vbios_analysis_t pinfo;
     int used_live_tgp = 0;
     char err[256];
-    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, !force_static_6w, &patched, &patched_len, &pinfo, &used_live_tgp, err, sizeof(err))) {
+    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, !force_static_6w, msvdd_pct, nvvdd_pct, &patched, &patched_len, &pinfo, &used_live_tgp, err, sizeof(err))) {
         fprintf(stderr, "ERROR: Patch failed: %s\n", err);
         free_live_context(&ctx);
         return 1;
@@ -1642,29 +1732,51 @@ static int cmd_toggle_guard(int enable) {
     return 0;
 }
 
+static int parse_weight_pct_w(const wchar_t *s, int *out_pct) {
+    wchar_t *end = NULL;
+    long v = wcstol(s, &end, 10);
+    if (!s || !*s || (end && *end != L'\0') || v < 50 || v > 250) return 0;
+    *out_pct = (int)v;
+    return 1;
+}
+
 static void print_usage(void) {
-    printf("dell-nv-210mhz-fix.exe — RTX 30-Series 210 MHz Workaround (v2 Live NVVDD TGP)\n\n");
+    printf("dell-nv-210mhz-fix.exe — RTX 30-Series 210 MHz Workaround (v2.1 Live NVVDD TGP)\n\n");
     printf("Usage:\n");
     printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
-    printf("  dell-nv-210mhz-fix.exe diagnose              Read-only GPU + VBIOS topology check\n");
-    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--static-6w]  Apply override + GPU restart + 60s rollback (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe diagnose [--report]   Read-only check (--report prints anonymized Markdown)\n");
+    printf("  dell-nv-210mhz-fix.exe check-reapply         Exit 0 if override active, 2 if absent/wiped by driver update\n");
+    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
     printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
-    printf("  dell-nv-210mhz-fix.exe build-offline [--static-6w] <in.bin> <out.bin>   Patch & relocate a ROM offline\n");
+    printf("  dell-nv-210mhz-fix.exe build-offline [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>] <in.bin> <out.bin>\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
     if (argc >= 2) {
-        if (_wcsicmp(argv[1], L"diagnose") == 0) return cmd_diagnose();
+        if (_wcsicmp(argv[1], L"--help") == 0 || _wcsicmp(argv[1], L"-h") == 0 || _wcsicmp(argv[1], L"help") == 0) {
+            print_usage();
+            return 0;
+        }
+        if (_wcsicmp(argv[1], L"report") == 0) return cmd_diagnose(1);
+        if (_wcsicmp(argv[1], L"diagnose") == 0) {
+            int rep = (argc >= 3 && _wcsicmp(argv[2], L"--report") == 0);
+            return cmd_diagnose(rep);
+        }
+        if (_wcsicmp(argv[1], L"check-reapply") == 0) return cmd_check_reapply();
         if (_wcsicmp(argv[1], L"apply") == 0) {
-            int allow_non_dell = 0;
-            int force_static_6w = 0;
+            int allow_non_dell = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
             for (int i = 2; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--allow-non-dell") == 0) allow_non_dell = 1;
                 else if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
+                else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
+                    if (!parse_weight_pct_w(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
+                } else if (_wcsicmp(argv[i], L"--nvvdd-weight") == 0 && i + 1 < argc) {
+                    if (!parse_weight_pct_w(argv[++i], &nvvdd_pct)) { fprintf(stderr, "ERROR: --nvvdd-weight must be 50..250.\n"); return 1; }
+                } else { print_usage(); return 1; }
             }
-            return cmd_apply(allow_non_dell, force_static_6w);
+            return cmd_apply(allow_non_dell, force_static_6w, msvdd_pct, nvvdd_pct);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -1674,22 +1786,29 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(argv[1], L"enable-guard") == 0) return cmd_toggle_guard(1);
         if (_wcsicmp(argv[1], L"disable-guard") == 0) return cmd_toggle_guard(0);
         if (_wcsicmp(argv[1], L"build-offline") == 0) {
-            if (argc >= 5 && _wcsicmp(argv[2], L"--static-6w") == 0) {
-                return cmd_build_offline(argv[3], argv[4], 1);
+            int force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+            const wchar_t *in_p = NULL, *out_p = NULL;
+            for (int i = 2; i < argc; ++i) {
+                if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
+                else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
+                    if (!parse_weight_pct_w(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
+                } else if (_wcsicmp(argv[i], L"--nvvdd-weight") == 0 && i + 1 < argc) {
+                    if (!parse_weight_pct_w(argv[++i], &nvvdd_pct)) { fprintf(stderr, "ERROR: --nvvdd-weight must be 50..250.\n"); return 1; }
+                } else if (!in_p) in_p = argv[i];
+                else if (!out_p) out_p = argv[i];
+                else { print_usage(); return 1; }
             }
-            if (argc >= 4 && _wcsicmp(argv[2], L"--static-6w") != 0) {
-                return cmd_build_offline(argv[2], argv[3], 0);
-            }
+            if (in_p && out_p) return cmd_build_offline(in_p, out_p, force_static_6w, msvdd_pct, nvvdd_pct);
         }
         print_usage();
         return 1;
     }
 
     for (;;) {
-        printf("\n=== Dell RTX 30-Series 210 MHz Fix v2 (%s) ===\n",
+        printf("\n=== Dell RTX 30-Series 210 MHz Fix v2.1 (%s) ===\n",
                is_running_as_admin() ? "Administrator" : "Standard User");
         printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
-        printf("2. Apply 210 MHz Fix (v2 Live NVVDD TGP + Auto-Fallback, 60s Rollback)\n");
+        printf("2. Apply 210 MHz Fix (v2.1 Full Live Telemetry + Auto-Fallback, 60s Rollback)\n");
         printf("3. Disable Fix & Restore Stock VBIOS\n");
         printf("4. Enable 87 C Thermal Watchdog\n");
         printf("5. Disable Thermal Watchdog\n");
@@ -1703,7 +1822,7 @@ int wmain(int argc, wchar_t **argv) {
         char c = (char)toupper((unsigned char)buf[0]);
         if (c == 'Q') break;
         if (c == '1') {
-            cmd_diagnose();
+            cmd_diagnose(0);
         } else if (c == '2' || c == '6') {
             int force_static_6w = (c == '6');
             live_gpu_ctx_t pre;
@@ -1746,7 +1865,7 @@ int wmain(int argc, wchar_t **argv) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
-                cmd_apply(allow_non_dell, force_static_6w);
+                cmd_apply(allow_non_dell, force_static_6w, 125, 150);
             }
         } else if (c == '3' || c == '4' || c == '5') {
             if (!is_running_as_admin()) {

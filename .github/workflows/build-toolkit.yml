@@ -1,0 +1,61 @@
+name: Build RTX 30-Series 210 MHz Toolkit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dell-210mhz-toolkit/**'
+      - '.github/workflows/build-toolkit.yml'
+  pull_request:
+    paths:
+      - 'dell-210mhz-toolkit/**'
+      - '.github/workflows/build-toolkit.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Compile C11 Toolkit Binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dell-210mhz-toolkit/bin | Out-Null
+          $cflags = @('-target', 'x86_64-windows-gnu', '-std=c11', '-O2', '-s', '-Wall', '-Wextra', '-Werror')
+          zig cc @cflags dell-210mhz-toolkit/src/dell_nv_210mhz_fix.c -o dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe -lsetupapi -ladvapi32 -lshell32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig cc @cflags dell-210mhz-toolkit/src/ab_clean_curve.c -o dell-210mhz-toolkit/bin/ab-clean-curve.exe -ladvapi32 -lshell32 -lm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          .\dell-210mhz-toolkit\bin\dell-nv-210mhz-fix.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-FileHash -Algorithm SHA256 dell-210mhz-toolkit/bin/*.exe | Format-Table -AutoSize
+
+          $stockRom = 'evidence/runs/nvapi-running-vbios-20261109.bin'
+          if (Test-Path $stockRom) {
+            $tmp = Join-Path $env:TEMP 'ci-v21.bin'
+            .\dell-210mhz-toolkit\bin\dell-nv-210mhz-fix.exe build-offline $stockRom $tmp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $h = (Get-FileHash -Algorithm SHA256 $tmp).Hash
+            if ($h -ne 'E9D259D4A047649CDE378DAB26723959CCFF398660406159B31BCEABEB7B6D9F') {
+              throw "v2.1 build-offline SHA-256 mismatch: $h"
+            }
+            Write-Host "CI build-offline v2.1 SHA-256 verified: $h"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtx-30-210mhz-toolkit-win64
+          path: |
+            dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe
+            dell-210mhz-toolkit/bin/ab-clean-curve.exe
+            dell-210mhz-toolkit/README.md
+            dell-210mhz-toolkit/LICENSE
+            dell-210mhz-toolkit/docs/*.md

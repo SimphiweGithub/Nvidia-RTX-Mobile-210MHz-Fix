@@ -1,6 +1,10 @@
-# RTX 3060 laptop: power telemetry and boost investigation
+# RTX 30-Series Laptop `210 MHz` (`752 W` Power Telemetry) Fix & Investigation
 
-This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near 210 MHz on a modern NVIDIA driver, and ships a standalone Windows toolkit that dynamically applies the slope workaround and clean voltage-capped Afterburner curves on affected RTX 30-series laptops.
+> **[Download Latest Release (`v2.1.0` standalone `.zip`)](https://github.com/SimphiweGithub/Nvidia-rtx-3060-210MHZ-Documentation/releases/latest)** — no need to clone the full `evidence/` archive.
+>
+> **Dell G15 5510 owners:** Also see **[Dell G15 5510 CPU Undervolt Unlock (`EC 0x0E9A` + `CpuSetup`)](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)** if ThrottleStop / Intel FIVR keeps re-locking after BIOS Recovery.
+
+This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near `210 MHz` on modern NVIDIA drivers, and ships a standalone Windows toolkit that dynamically restores live silicon power telemetry, native TGP protection, and clean voltage-capped Afterburner curves across affected RTX 30-series (`GA10x`) laptops.
 
 ## Standalone RTX 30-Series Toolkit (`dell-210mhz-toolkit/`)
 
@@ -30,20 +34,17 @@ For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`G
 
 ---
 
-## Original Machine-Specific Switch (`tools/GPU-Slope-Switch.cmd`)
+<details>
+<summary>Legacy Machine-Specific Switch (<code>tools/GPU-Slope-Switch.cmd</code> — Dell G15 5510 Archive)</summary>
 
-[Historical results and limitations](evidence/analysis/slope-override-results-2026-11-11.md). The legacy switch below is **machine-specific** to the investigated Dell G15 5510 (`10DE:2520`, Subsys `1028:0A64`); for other Dell RTX 30-series units, use `dell-nv-210mhz-fix.exe` above.
-
-## Run the switch on the tested laptop
+[Historical results and limitations](evidence/analysis/slope-override-results-2026-11-11.md). This legacy switch is **machine-specific** to the investigated Dell G15 5510 (`10DE:2520`, Subsys `1028:0A64`) using the older static `6.1 W` image; for all Dell & non-Dell RTX 30-series units, use `dell-nv-210mhz-fix.exe` above.
 
 1. Keep the repository's folders together. In File Explorer open `tools` and double-click [GPU-Slope-Switch.cmd](tools/GPU-Slope-Switch.cmd).
-2. Choose **1** for Status, **2** to Enable the override, **3** to Disable it, or **Q** to quit. Status reports the registry configuration and device status.
-3. For Enable or Disable, save your work first. Type `Enable` or `Disable` when prompted, and approve the administrator prompt. The switch restarts the GPU device and can interrupt graphics applications. Read the result in the administrator window.
-4. The enabled override persists until disabled. If a restart fails or the device reports an error, the registry setting may already have changed. Windows restart or Safe Mode may be needed for recovery.
+2. Choose **1** for Status, **2** to Enable the override, **3** to Disable it, or **Q** to quit.
+3. For Enable or Disable, type `Enable` or `Disable` when prompted and approve Administrator elevation. The switch restarts the GPU device.
+4. Loads [this hash-checked static-6W image](evidence/runs/OFFLINE-ONLY-current-slope-relocated-20261110.bin) via driver registry override (does not flash VBIOS).
 
-The switch loads [this hash-checked image](evidence/runs/OFFLINE-ONLY-current-slope-relocated-20261110.bin) through a driver registry override; it does **not** flash the VBIOS. Enable and Disable were tested with kernel debugging off. The user also reported that the workaround works with Secure Boot enabled. Version changes and other systems have not been established as compatible.
-
-The displayed 6.1 W and other altered power readings are **not actual measured board power**. The switch cannot independently verify power or current protection. The Afterburner curve and GPU temperature also do not measure total board power.
+</details>
 
 ## Results at a glance
 
@@ -82,9 +83,7 @@ The [GPU-Z specification screenshot](evidence/screenshots/highlights/03-gpu-spec
 | [Investigation write-up](RTX-Mobile-P8-Lock-Writeup.md) | Historical diagnosis and background; later findings are linked at the top. |
 | [Slope override results](evidence/analysis/slope-override-results-2026-11-11.md) | Current observations, limitations, and unresolved questions. |
 
-Some scripts and records are retained as investigation history. A script's presence does not mean it is a supported installer or safe to run on a different GPU. Existing paths are kept in place because the switch and research scripts refer to them.
-
-I've only tested this on driver 610.62 on a rtx 3060 laptop gpu with a i7-10870h laptop name is dell 15 5510
+Some scripts and records are retained as investigation history. A script's presence does not mean it is a supported installer or safe to run on a different GPU. Existing paths are kept in place because the legacy switch and research scripts refer to them.
 
 ## License
 
