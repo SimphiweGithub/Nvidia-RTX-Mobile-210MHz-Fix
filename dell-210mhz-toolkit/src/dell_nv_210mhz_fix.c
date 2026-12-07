@@ -24,7 +24,7 @@
 #define AMPERE_DEV_MAX       0x25FFu
 #define MAX_REG_VBIOS_SIZE     0x80000u  /* 512 KiB driver registry buffer cap (Turing/Ampere) */
 #define MAX_REG_VBIOS_SIZE_ADA 0x100000u /* 1 MiB experimental driver registry buffer cap (Ada AD10x) */
-#define NVAPI_VBIOS_MAX_BUF    0x100000u
+#define NVAPI_VBIOS_MAX_BUF    0xFA000u  /* Max buffer size accepted by NvAPI_GPU_GetVBIOSImage */
 
 static int is_ampere_mobile_did(uint16_t did) {
     return (did >= AMPERE_DEV_MIN && did <= AMPERE_DEV_MAX);
