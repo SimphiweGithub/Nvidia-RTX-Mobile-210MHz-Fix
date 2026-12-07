@@ -1,16 +1,18 @@
-# RTX 30-Series Laptop `210 MHz` (`752 W` Power Telemetry) Fix & Investigation
+# NVIDIA RTX Mobile `210 MHz` (`752 W` Power Telemetry) Fix & Investigation
 
-> **[Download Latest Release (`v2.1.0` standalone `.zip`)](https://github.com/SimphiweGithub/Nvidia-rtx-3060-210MHZ-Documentation/releases/latest)** — no need to clone the full `evidence/` archive.
+> **[Download Latest Release (`v2.2.0` standalone `.zip`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no need to clone the full `evidence/` archive.
+>
+> **RTX 40-series (`AD10x` Mobile) testers:** See the separate [`experimental/rtx-40-ada`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/tree/experimental/rtx-40-ada) branch (`4050`–`4090 Mobile` parser with `1 MiB` registry ceiling, awaiting live RTX 40 hardware verification).
 >
 > **Dell G15 5510 owners:** Also see **[Dell G15 5510 CPU Undervolt Unlock (`EC 0x0E9A` + `CpuSetup`)](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)** if ThrottleStop / Intel FIVR keeps re-locking after BIOS Recovery.
 
-This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near `210 MHz` on modern NVIDIA drivers, and ships a standalone Windows toolkit that dynamically restores live silicon power telemetry, native TGP protection, and clean voltage-capped Afterburner curves across affected RTX 30-series (`GA10x`) laptops.
+This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implausible power readings and remained near `210 MHz` on modern NVIDIA drivers, and ships a standalone Windows toolkit that dynamically restores live silicon power telemetry, native TGP protection, and clean voltage-capped Afterburner curves across affected **RTX 30-series (Ampere `GA10x`)** and **RTX 20-series / GTX 1660 Ti (Turing `TU10x`/`TU116`, `--allow-turing`)** laptops.
 
-## Standalone RTX 30-Series Toolkit (`dell-210mhz-toolkit/`)
+## Standalone RTX Mobile Toolkit (`dell-210mhz-toolkit/`)
 
-For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`GA10x`) laptops** via explicit opt-in (`--allow-non-dell` or confirming interactive Option `2`) — hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
+For **Dell / Alienware RTX 30-series** laptops by default — **non-Dell RTX 30-series (`GA10x`) laptops** via `--allow-non-dell`, and offline-verified **Turing Mobile (`RTX 2060/2070/2080` + `GTX 1660 Ti Mobile`)** laptops via `--allow-turing` (or interactive Option `2`) — hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
 
-- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** *(v2.1 Full Live Telemetry)* — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), rewires `C0` (`Board Power Draw`) to **healthy live silicon rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD`)** and `C1`/`C11` (`GPU Chip Power Draw`) to **pure live silicon (`1.00×MSVDD + 1.00×NVVDD`)** (keeping `C12` `PWR_SRC = Board - GPU Chip` live too, restoring **live wattage telemetry and native TGP / Dynamic Boost protection** on modern drivers, with automatic & `--static-6w` fallback to v1), scales broken `class-5` slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
+- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** *(v2.2.0 Full Live Telemetry)* — Dynamically reads each laptop's **own running VBIOS** via NVAPI (plus single/dual-bank SPI `.rom` support in `build-offline`), parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), rewires `C0` (`Board Power Draw`) to **healthy live silicon rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD` on Ampere, or `1.00×const + 1.60×NVVDD` on Turing)** and `C1`/`C11` (`GPU Chip Power Draw`) to **pure live silicon (`1.00×MSVDD + 1.00×NVVDD`)** (keeping `C12` `PWR_SRC = Board - GPU Chip` live too, restoring **live wattage telemetry and native TGP / Dynamic Boost protection** on modern drivers, with automatic & `--static-6w` fallback to v1), scales broken `class-5` slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
 - **[`ab-clean-curve.exe`](dell-210mhz-toolkit/bin/ab-clean-curve.exe)** — Clean MSI Afterburner VF-curve generator (`1,702 MHz @ 800 mV` Cool / `1,850 MHz @ 850 mV` Balanced / Custom) built directly from `[Profile1]` stock data so you avoid the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot.
 
 **Start here for the toolkit:** [Toolkit README](dell-210mhz-toolkit/README.md) • [Guide 01 — 210 MHz Fix](dell-210mhz-toolkit/docs/01-DELL-NVIDIA-210MHZ-FIX.md) • [Guide 02 — Clean Afterburner Curve](dell-210mhz-toolkit/docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
@@ -20,7 +22,9 @@ For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`G
 - **GPU-Z live split (`v2.1` idle):** **`24.8 W` Board Power** = **`13.1 W` GPU Chip (`MSVDD + NVVDD`)** + **`11.7 W` `PWR_SRC` (VRAM + VRM + board)** (`8-Pin #1` & `MVDDC` stay muted at `1/128` for `8 A` policy safety).
 - **Gaming (`850 mV` Profile 5, Clair Obscur: Expedition 33):** `62.7–72.1 W` Board Power (`1,800 MHz` core / `7,301 MHz` memory / `71 °C`, `SW Power Cap: Not Active`)
 - **Unlimited-FPS stock curve test (`1.081 V`):** climbed to **`125.9–130.6 W` (`140.15 W` peak)** and cleanly engaged native voltage/clock modulation (`1,920 MHz @ 1.081 V → 1,387 MHz @ 0.763 V → 1,920 MHz`), without dropping to `210 MHz`.
-- Also offline-verified (`build-offline` v2.1 Full Live Telemetry) across 10 reference Ampere Mobile VBIOS images spanning **Dell, ASUS, HP, and MSI** (`RTX 3050 / 3050 Ti GA107`, `RTX 3060 GA106`, `RTX 3070 / 3070 Ti / 3080 8GB & 16GB GA104`).
+- Also offline-verified (`build-offline` v2.2) across **14 reference Mobile VBIOS images**:
+  - **Ampere (`GA10x`):** Dell, ASUS, HP, and MSI (`RTX 3050 / 3050 Ti GA107`, `RTX 3060 GA106`, `RTX 3070 / 3070 Ti / 3080 8GB & 16GB GA104`).
+  - **Turing (`TU10x` / `TU116`, `--allow-turing`):** ASUS (`GTX 1660 Ti Mobile`, `RTX 2060 / 2070 / 2080 Mobile`, dual-bank SPI dumps -> `425–430 KiB` `v2 Live NVVDD TGP`).
 
 ### Confirmed Working Systems
 
@@ -84,8 +88,8 @@ Open **GPU-Z** (Sensors tab) or **HWiNFO64** while plugged into AC power and run
 **Does this flash my GPU VBIOS chip or risk bricking my motherboard?**
 **No.** `dell-nv-210mhz-fix.exe` never flashes the physical SPI ROM chip. It patches a copy of your own VBIOS in RAM and writes it to Windows' reversible driver registry override (`REG_BINARY vbios`), backed by a **60-second dead-man rollback** and boot rollback task. Running `remove` (or reinstalling drivers with DDU) restores stock immediately.
 
-**Does it work on non-Dell laptops (ASUS TUF, MSI, HP, Lenovo, Tongfang/Hansung)?**
-**Yes** for affected **NVIDIA RTX 30-series Mobile (`GA10x`: RTX 3050, 3050 Ti, 3060, 3070, 3070 Ti, 3080)** laptops with the same frozen external power-rail fault (e.g., open shunt resistor or faulty `NCP45491` / power-monitor input channel). Pass `--allow-non-dell` (or choose interactive Option `2`).
+**Does it work on non-Dell laptops (ASUS TUF, MSI, HP, Lenovo, Tongfang/Hansung) or RTX 20 / GTX 1660 Ti Mobile?**
+**Yes.** Affected **NVIDIA RTX 30-series Mobile (`GA10x`: RTX 3050, 3050 Ti, 3060, 3070, 3070 Ti, 3080)** laptops work with `--allow-non-dell` (or interactive Option `2`), and verified **Turing Mobile (`RTX 2060 / 2070 / 2080` & `GTX 1660 Ti Mobile`)** laptops work with `--allow-turing` (plus `--allow-non-dell` if non-Dell). Need **RTX 40-series (`AD10x` Mobile)** testing? Try the dedicated [`experimental/rtx-40-ada`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/tree/experimental/rtx-40-ada) branch.
 
 **Why did my GPU revert to `210 MHz` after a Windows or NVIDIA driver update?**
 A clean NVIDIA driver install replaces the GPU driver registry key. Run `dell-nv-210mhz-fix.exe check-reapply` to detect whether the override was cleared and reapply it cleanly from your current VBIOS.
