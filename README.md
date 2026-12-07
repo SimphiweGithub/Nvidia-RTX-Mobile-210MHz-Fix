@@ -66,6 +66,10 @@ The displayed 6.1 W and other altered power readings are **not actual measured b
 
 ![3DMark Steel Nomad 1993 score at 1852 MHz 850 mV](evidence/screenshots/highlights/04-steel-nomad-1993-850mv.jpg)
 
+**v2.1 Full Live Telemetry (GPU-Z):** rewiring `C0` (`Board Power`), `C1`/`C11` (`GPU Chip Power`), and keeping `C12` (`PWR_SRC = Board - GPU Chip`) live on healthy silicon rails restores live, self-consistent wattage (`24.8 W Board = 13.1 W GPU Chip + 11.7 W PWR_SRC` at idle, right after the GPU restart gap visible on the graphs).
+
+![GPU-Z showing v2.1 live Board Power, GPU Chip Power, and PWR_SRC Power telemetry](evidence/screenshots/highlights/05-v21-live-telemetry-gpuz.png)
+
 The [GPU-Z specification screenshot](evidence/screenshots/highlights/03-gpu-specifications.png) records the GPU, driver, VBIOS version, and memory details from the investigation.
 
 ## Find your way around
