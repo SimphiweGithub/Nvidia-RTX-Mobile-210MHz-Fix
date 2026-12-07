@@ -9,16 +9,17 @@ You have this bug if all of the following match:
 - Under load (gaming or benchmark), core clock is pinned at **`210 MHz`** (or only moves via fixed `+MHz` offsets).
 - `SW Power Cap Flag` says **`ACTIVE`**.
 - `Reported Power` is frozen at an absurdly high number (commonly **`600–800 W`** at idle, e.g. `752.67 W` on a `95 W` / `115 W` laptop GPU).
-- `Parse Failed` does **not** occur — VBIOS topology prints `TGP row=...`, `constant rail ch=...`, and one or more `Class-5 Sense Ch` entries with `slope=4096`.
+- `Parse Failed` does **not** occur — VBIOS topology prints `TGP row=...`, `constant rail ch=...`, `Class-5 Sense Ch` entries with `slope=4096`, and (for v2 Live TGP) `Live Silicon Ch` + `v2 Live TGP READY`.
 
 ---
 
 ## 2. How `dell-nv-210mhz-fix.exe` Fixes It Safely
 
 1. **No GPU Flashing:** Reads your laptop's **own running VBIOS** straight from the NVIDIA driver via `nvapi64.dll` (so it preserves your exact board ID, fan tables, memory timings, and TGP).
-2. **Dynamic Topology Patch:**
-   - Rewires the TGP board-power channel (`C0`) to its static constant-power rail (e.g., `C10`, `6.1 W`).
-   - Scales `curr_corr_slope` on the faulty `class-5` current-sense channels (`4096 -> 32`, i.e., `1/128`) and updates derived channel relations + 8-bit ROM checksum.
+2. **Dynamic Topology Patch (v2 Live `NVVDD` TGP + Automatic v1 Fallback):**
+   - **v2 Live `NVVDD` TGP (default when `Live Silicon Ch` + free `rel[]` slots exist):** Leaves shared relationships untouched, writes `1.00×const + 1.25×MSVDD + 1.50×NVVDD` into unused `rel[]` slots, and points `C0` there—bypassing the dead `22.715 V` board sensor while restoring **live wattage reporting (`~21–31 W` idle → `~68 W` undervolted → `~126–140 W` stock)** and **native NVIDIA TGP protection**.
+   - **v1 Static-6W Fallback (automatic if no live silicon channels, or forced via `--static-6w` / Option `6`):** Points `C0` directly to the constant-power rail (`~6.1 W`) if the `NVVDD` sensor itself is faulty.
+   - In **both modes**, scales broken `class-5` input current-sense channels (`4096 -> 32`, i.e., `1/128`), rewires `C12`, and updates the 8-bit ROM checksum.
 3. **EFI GOP Gap Relocation:** Strips the intervening EFI GOP image (`code_type = 0x03`) so the patched VBIOS shrinks below NVIDIA driver's **`524,288`-byte (`512 KiB`)** registry override buffer ceiling.
 4. **Triple Rollback Protection:**
    - Backs up your untouched stock VBIOS to `bin\backups\stock-vbios-backup.bin`.
@@ -31,10 +32,11 @@ You have this bug if all of the following match:
 
 1. Plug in your **Dell AC charger**.
 2. Save and close all open games/apps (screen will flicker briefly during GPU driver restart).
-3. Double-click `bin\dell-nv-210mhz-fix.exe` (or open **Administrator PowerShell**) and run Option **`2` (`Apply 210 MHz Slope Fix`)**.
+3. Double-click `bin\dell-nv-210mhz-fix.exe` (or open **Administrator PowerShell**) and run Option **`2` (`Apply 210 MHz Fix — v2 Live NVVDD TGP`)**.
+   *(Use **Option `6`** or `apply --static-6w` only if your laptop's `NVVDD` silicon sensor is also faulty.)*
 4. When your desktop returns (~2–5 seconds), verify the output says `Post-restart NVAPI readback: MATCH` and type **`YES`** + Enter within 60 seconds to disarm the dead-man rollback.
 5. **Recommended:** Choose Option **`4` (`Enable 87 C Thermal Watchdog`)** — if your GPU ever hits `>= 87 °C` for 15 seconds continuously, it automatically removes the override.
-6. **Mandatory Next Step:** Proceed immediately to [02 — Clean Afterburner Undervolt Curve Guide](02-CLEAN-AFTERBURNER-UNDERVOLT.md) so the GPU doesn't boost all the way up to hot `1.08 V` spikes!
+6. **Recommended (Required if using v1 `--static-6w`):** Proceed to [02 — Clean Afterburner Undervolt Curve Guide](02-CLEAN-AFTERBURNER-UNDERVOLT.md) for a cooler/quieter flat `850 mV` curve (~`16 °C` cooler in heavy UE5 loads)!
 
 ---
 

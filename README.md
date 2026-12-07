@@ -6,10 +6,17 @@ This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implaus
 
 For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`GA10x`) laptops** via explicit opt-in (`--allow-non-dell` or confirming interactive Option `2`) — hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
 
-- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), patches `C0` + `class-5` current-correction slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
+- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** *(v2 Live `NVVDD` TGP)* — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), rewires the TGP policy channel (`C0`) off the broken input-rail sensor onto the GPU's **healthy live silicon power rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD`)** (restoring **live wattage telemetry and native TGP / Dynamic Boost protection** on modern drivers, with automatic/CLI `--static-6w` fallback to the v1 constant rail), scales broken `class-5` slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
 - **[`ab-clean-curve.exe`](dell-210mhz-toolkit/bin/ab-clean-curve.exe)** — Clean MSI Afterburner VF-curve generator (`1,702 MHz @ 800 mV` Cool / `1,850 MHz @ 850 mV` Balanced / Custom) built directly from `[Profile1]` stock data so you avoid the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot.
 
 **Start here for the toolkit:** [Toolkit README](dell-210mhz-toolkit/README.md) • [Guide 01 — 210 MHz Fix](dell-210mhz-toolkit/docs/01-DELL-NVIDIA-210MHZ-FIX.md) • [Guide 02 — Clean Afterburner Curve](dell-210mhz-toolkit/docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
+
+### Live `v2` Restoration Verified (`Dell G15 5510`, Driver `610.62`)
+
+- **Desktop idle:** `~21–31 W / 115 W` (`ch[0]` tracks real GPU load instead of a flat `6.1 W` constant)
+- **Gaming (`850 mV` Profile 5, Clair Obscur: Expedition 33):** `62.7–72.1 W` (`1,800 MHz` core / `7,301 MHz` memory / `71 °C`, `SW Power Cap: Not Active`)
+- **Unlimited-FPS stock curve test (`1.081 V`):** climbed to **`125.9–130.6 W` (`140.15 W` peak)** and cleanly engaged native voltage/clock modulation (`1,920 MHz @ 1.081 V → 1,387 MHz @ 0.763 V → 1,920 MHz`), without dropping to `210 MHz`.
+- Also offline-verified (`build-offline` v2 Live TGP) across 10 reference Ampere Mobile VBIOS images spanning **Dell, ASUS, HP, and MSI** (`RTX 3050 / 3050 Ti GA107`, `RTX 3060 GA106`, `RTX 3070 / 3070 Ti / 3080 8GB & 16GB GA104`).
 
 ### Confirmed Working Systems
 
@@ -79,7 +86,7 @@ I've only tested this on driver 610.62 on a rtx 3060 laptop gpu with a i7-10870h
 
 Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). This project is 100% free and open source; any modified or redistributed versions must remain open source under GPLv3.
 
-**GPU Power-Telemetry & Thermal Safety Disclaimer:** `dell-nv-210mhz-fix` modifies GPU power-topology current-correction slopes in a Windows driver registry override (not permanent VBIOS flash) to bypass a faulty frozen-power telemetry lock (`~752 W` / `210 MHz` SW Power Cap). Because reported board power is intentionally scaled down (`~6.1 W`), stock TGP/power-limit throttling is altered. Users must apply a flat voltage/frequency cap (via `ab-clean-curve` / MSI Afterburner) and monitor GPU temperatures on AC power.
+**GPU Power-Telemetry & Thermal Safety Disclaimer:** `dell-nv-210mhz-fix` modifies GPU power-topology relationships and current-correction slopes in a Windows driver registry override (not permanent VBIOS flash) to bypass a faulty frozen-power telemetry lock (`~752 W` / `210 MHz` SW Power Cap). In v2 Live `NVVDD` TGP mode, board power is estimated from on-die/VRM `MSVDD` + `NVVDD` silicon rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD`); in `--static-6w` fallback mode, reported power stays flat at `~6.1 W` and stock TGP throttling is bypassed. Users are still strongly advised to pair the fix with a flat voltage/frequency cap (via `ab-clean-curve` / MSI Afterburner), enable the 87 °C thermal guard, and monitor GPU temperatures on AC power.
 
 ## Support
 

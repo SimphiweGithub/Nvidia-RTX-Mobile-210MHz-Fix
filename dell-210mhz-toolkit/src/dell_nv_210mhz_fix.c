@@ -6,10 +6,11 @@
  * 210 MHz SW Power Cap bug on modern drivers.
  *
  * Dynamically queries the live VBIOS via NVAPI, parses BIT + Power Topology +
- * Power Budget tables, applies a 1/128 current-slope scaling + fixed-channel C0
- * override (never touching permanent GPU SPI flash), strips the EFI GOP gap for
- * the 512 KiB registry override limit, and stages an automatic 60-second
- * dead-man rollback + boot rollback before restarting the GPU driver.
+ * Power Budget tables, rewires C0 to healthy live silicon sensors (MSVDD +
+ * NVVDD -> real live wattage & native TGP throttling, falling back to v1
+ * static constant rail when absent or with --static-6w), scales broken
+ * class-5 input slopes 1/128, strips the EFI GOP gap for the 512 KiB registry
+ * override limit, and stages an automatic dead-man + boot rollback.
  */
 
 #include "common_win32.h"
@@ -195,8 +196,23 @@ typedef struct {
     int has_c12_rewire;
     uint8_t c12_idx;
     uint8_t c12_mem_sense;
-    int already_patched;
+    int has_live_nvvdd;
+    int has_msvdd;
+    uint8_t msvdd_ch;
+    uint8_t nvvdd_ch;
+    int32_t msvdd_slope;
+    int32_t nvvdd_slope;
+    int free_rel_start;
+    int free_rel_count;
+    int already_patched; /* 0 = stock, 1 = v1 static-6W, 2 = v2 live-NVVDD TGP */
 } vbios_analysis_t;
+
+static int is_zero_rel(const uint8_t *p, uint8_t rel_sz) {
+    for (uint8_t i = 0; i < rel_sz; ++i) {
+        if (p[i] != 0) return 0;
+    }
+    return 1;
+}
 
 static size_t translate_bit_ptr(const vbios_analysis_t *a, uint32_t logical) {
     return a->legacy_base + (size_t)logical + ((size_t)logical > a->legacy_len ? a->efi_gap : 0u);
@@ -435,29 +451,108 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
         }
     }
 
-    /* Detect if already patched */
+    /* Discover live on-die/VRM silicon sensors (class=1, rail=0x01: MSVDD 1x + NVVDD >1x) */
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
+        if (rec[0] == 1 && rec[1] == 0x01) {
+            int32_t slope = rd_i32(rec + 6);
+            if (slope == 4096 && !out->has_msvdd) {
+                out->has_msvdd = 1;
+                out->msvdd_ch = ch;
+                out->msvdd_slope = slope;
+            } else if (slope > 4096 && (!out->has_live_nvvdd || slope > out->nvvdd_slope)) {
+                out->has_live_nvvdd = 1;
+                out->nvvdd_ch = ch;
+                out->nvvdd_slope = slope;
+            }
+        }
+    }
+    if (!out->has_live_nvvdd && out->has_msvdd) {
+        out->has_live_nvvdd = 1;
+        out->nvvdd_ch = out->msvdd_ch;
+        out->nvvdd_slope = out->msvdd_slope;
+        out->has_msvdd = 0;
+        out->msvdd_ch = 0;
+        out->msvdd_slope = 0;
+    }
+
+    /* Locate free contiguous all-zero unreferenced relationship slots for v2 C0 wiring */
+    out->free_rel_start = -1;
+    out->free_rel_count = 0;
+    uint8_t used_rel[256];
+    memset(used_rel, 0, sizeof(used_rel));
+    int max_used_rel = -1;
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
+        if (rec[0] != 2) continue;
+        uint8_t rf = rec[14], rl = rec[15];
+        if (rf <= rl && rl < rel_cnt) {
+            for (uint8_t r = rf; r <= rl; ++r) {
+                used_rel[r] = 1;
+                if ((int)r > max_used_rel) max_used_rel = (int)r;
+            }
+        }
+    }
+    if (out->has_live_nvvdd) {
+        int need = out->has_msvdd ? 3 : 2;
+        for (int pass = 0; pass < 2 && out->free_rel_start < 0; ++pass) {
+            int start_min = (pass == 0) ? (max_used_rel + 1) : 0;
+            int start_max = (pass == 0) ? ((int)rel_cnt - need) : (max_used_rel - need + 1);
+            for (int s = start_min; s <= start_max; ++s) {
+                int ok = 1;
+                for (int k = 0; k < need; ++k) {
+                    const uint8_t *rp = rom + rel_base + (size_t)(s + k) * rel_sz;
+                    if (used_rel[s + k] || !is_zero_rel(rp, rel_sz)) { ok = 0; break; }
+                }
+                if (ok) {
+                    out->free_rel_start = s;
+                    out->free_rel_count = need;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Detect if already patched (v1 static-6W or v2 live-NVVDD TGP) */
     int all_slopes_32 = 1;
     for (size_t i = 0; i < out->sense_channel_count; ++i) {
         if (out->sense_slopes[i] != 32) all_slopes_32 = 0;
     }
-    if (all_slopes_32 && out->c0_rel_first == out->c0_rel_last && out->efi_gap == 0) {
-        out->already_patched = 1;
+    if (all_slopes_32 && out->efi_gap == 0) {
+        if (out->c0_rel_first == out->c0_rel_last) {
+            out->already_patched = 1;
+        } else {
+            int all_ok = 1, has_si = 0;
+            for (uint8_t r = out->c0_rel_first; r <= out->c0_rel_last; ++r) {
+                const uint8_t *rel = rom + rel_base + (size_t)r * rel_sz;
+                uint8_t tch = rel[1];
+                if (rel[0] != 1 || tch >= ch_cnt) { all_ok = 0; break; }
+                const uint8_t *tc = rom + ch_base + (size_t)tch * ch_sz;
+                if (tc[0] == 5) { all_ok = 0; break; }
+                if (tc[0] == 1 && tc[1] == 0x01) has_si = 1;
+            }
+            if (all_ok && has_si) out->already_patched = 2;
+        }
     }
     return 1;
 }
 
 static int patch_and_relocate_vbios(
     const uint8_t *src, size_t src_len,
+    int prefer_live_tgp,
     uint8_t **out_buf, size_t *out_len,
     vbios_analysis_t *out_info,
+    int *out_used_live_tgp,
     char *err, size_t err_sz
 ) {
     *out_buf = NULL;
     *out_len = 0;
+    if (out_used_live_tgp) *out_used_live_tgp = 0;
 
     if (!analyze_vbios(src, src_len, out_info, err, err_sz)) return 0;
     if (out_info->already_patched) {
-        snprintf(err, err_sz, "Input VBIOS already appears patched and relocated");
+        snprintf(err, err_sz, "Input VBIOS already appears patched (%s)",
+                 out_info->already_patched == 2 ? "v2 live-NVVDD TGP" : "v1 static-6W");
         return 0;
     }
 
@@ -472,25 +567,51 @@ static int patch_and_relocate_vbios(
     size_t ch_base  = out_info->topo_offset + t_hs;
     size_t rel_base = ch_base + (size_t)ch_sz * ch_cnt;
 
-    /* 1. Narrow C0 (TGP sum channel) to the single relation pointing to const_channel (e.g. C10 = 6.1 W) */
+    /* 1. Rewire C0 (TGP sum channel): v2 live silicon sensors (1.00*const + 1.25*MSVDD + 1.50*NVVDD)
+     *    or v1 fallback (const_channel only). Never touches shared rel[1..2] when writing free slots. */
     uint8_t *c0 = work + ch_base + (size_t)out_info->tgp_channel * ch_sz;
-    uint8_t const_rel = 0;
-    int found_const_rel = 0;
-    for (uint8_t r = c0[14]; r <= c0[15]; ++r) {
-        const uint8_t *rel = work + rel_base + (size_t)r * rel_sz;
-        if (rel[0] == 1 && rel[1] == out_info->const_channel) {
-            const_rel = r;
-            found_const_rel = 1;
-            break;
+    if (prefer_live_tgp && out_info->has_live_nvvdd && out_info->free_rel_start >= 0) {
+        int s = out_info->free_rel_start;
+        uint8_t *r0 = work + rel_base + (size_t)s * rel_sz;
+        memset(r0, 0, rel_sz);
+        r0[0] = 1; r0[1] = out_info->const_channel; wr_i32(r0 + 2, 4096);
+
+        if (out_info->has_msvdd) {
+            uint8_t *r1 = work + rel_base + (size_t)(s + 1) * rel_sz;
+            uint8_t *r2 = work + rel_base + (size_t)(s + 2) * rel_sz;
+            memset(r1, 0, rel_sz);
+            memset(r2, 0, rel_sz);
+            r1[0] = 1; r1[1] = out_info->msvdd_ch; wr_i32(r1 + 2, 5120); /* 1.25x MSVDD */
+            r2[0] = 1; r2[1] = out_info->nvvdd_ch; wr_i32(r2 + 2, 6144); /* 1.50x NVVDD */
+            c0[14] = (uint8_t)s;
+            c0[15] = (uint8_t)(s + 2);
+        } else {
+            uint8_t *r1 = work + rel_base + (size_t)(s + 1) * rel_sz;
+            memset(r1, 0, rel_sz);
+            r1[0] = 1; r1[1] = out_info->nvvdd_ch; wr_i32(r1 + 2, 6554); /* 1.60x NVVDD */
+            c0[14] = (uint8_t)s;
+            c0[15] = (uint8_t)(s + 1);
         }
+        if (out_used_live_tgp) *out_used_live_tgp = 1;
+    } else {
+        uint8_t const_rel = 0;
+        int found_const_rel = 0;
+        for (uint8_t r = c0[14]; r <= c0[15]; ++r) {
+            const uint8_t *rel = work + rel_base + (size_t)r * rel_sz;
+            if (rel[0] == 1 && rel[1] == out_info->const_channel) {
+                const_rel = r;
+                found_const_rel = 1;
+                break;
+            }
+        }
+        if (!found_const_rel) {
+            free(work);
+            snprintf(err, err_sz, "Constant channel relation vanished");
+            return 0;
+        }
+        c0[14] = const_rel;
+        c0[15] = const_rel;
     }
-    if (!found_const_rel) {
-        free(work);
-        snprintf(err, err_sz, "Constant channel relation vanished");
-        return 0;
-    }
-    c0[14] = const_rel;
-    c0[15] = const_rel;
 
     /* 2. Rewire derived C12 if present: C12 = mem_sense + const_channel */
     if (out_info->has_c12_rewire) {
@@ -1018,10 +1139,27 @@ static int cmd_diagnose(void) {
         for (size_t i = 0; i < a->sense_channel_count; ++i) {
             printf(" ch[%u](slope=%d)", a->sense_channels[i], a->sense_slopes[i]);
         }
+        printf("\nLive Silicon Ch     : ");
+        if (a->has_live_nvvdd) {
+            if (a->has_msvdd) {
+                printf("ch[%u](slope=%d) ch[%u](slope=%d)", a->msvdd_ch, a->msvdd_slope, a->nvvdd_ch, a->nvvdd_slope);
+            } else {
+                printf("ch[%u](slope=%d)", a->nvvdd_ch, a->nvvdd_slope);
+            }
+            if (a->free_rel_start >= 0) {
+                printf(" | free rel[%d..%d] -> v2 Live TGP READY", a->free_rel_start, a->free_rel_start + a->free_rel_count - 1);
+            } else {
+                printf(" | no free rel slots (v1 static-6w fallback)");
+            }
+        } else {
+            printf("Not detected (v1 static-6w fallback)");
+        }
         printf("\nC12 Rewire Match    : %s", a->has_c12_rewire ? "YES" : "No");
         if (a->has_c12_rewire) printf(" (ch[%u] using sense ch[%u])", a->c12_idx, a->c12_mem_sense);
         printf("\nFix Status          : %s\n",
-               a->already_patched ? "SLOPE FIX ALREADY ACTIVE IN LIVE VBIOS" : "UNPATCHED STOCK VBIOS");
+               a->already_patched == 2 ? "V2 LIVE NVVDD TGP FIX ACTIVE IN LIVE VBIOS" :
+               a->already_patched == 1 ? "V1 STATIC 6W FIX ACTIVE IN LIVE VBIOS" :
+                                         "UNPATCHED STOCK VBIOS");
     } else {
         printf("Parse Failed        : %s\n", ctx.analysis_err);
     }
@@ -1030,7 +1168,7 @@ static int cmd_diagnose(void) {
     return 0;
 }
 
-static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path) {
+static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, int force_static_6w) {
     size_t in_len = 0;
     uint8_t *in_buf = read_file_bytes_w(in_path, &in_len);
     if (!in_buf) {
@@ -1043,7 +1181,8 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path) {
     uint8_t *out_buf = NULL;
     size_t out_len = 0;
     vbios_analysis_t info;
-    if (!patch_and_relocate_vbios(in_buf, in_len, &out_buf, &out_len, &info, err, sizeof(err))) {
+    int used_live = 0;
+    if (!patch_and_relocate_vbios(in_buf, in_len, !force_static_6w, &out_buf, &out_len, &info, &used_live, err, sizeof(err))) {
         fprintf(stderr, "ERROR: %s\n", err);
         free(in_buf);
         return 1;
@@ -1057,8 +1196,21 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path) {
     sha256_hex(out_buf, out_len, out_sha);
     printf("Input  : %zu bytes (SHA-256: %s)\n", in_len, in_sha);
     printf("Output : %zu bytes (SHA-256: %s)\n", out_len, out_sha);
-    printf("Patches: ch[%u] rel[%u..%u]->const ch[%u]; slopes:",
-           info.tgp_channel, info.c0_rel_first, info.c0_rel_last, info.const_channel);
+    printf("Mode   : %s\n", used_live ? "v2 Live NVVDD TGP" : "v1 Static-6W Fallback");
+    if (used_live) {
+        if (info.has_msvdd) {
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.25x ch[%u]+1.50x ch[%u]; slopes:",
+                   info.tgp_channel, info.free_rel_start, info.free_rel_start + 2,
+                   info.const_channel, info.msvdd_ch, info.nvvdd_ch);
+        } else {
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.60x ch[%u]; slopes:",
+                   info.tgp_channel, info.free_rel_start, info.free_rel_start + 1,
+                   info.const_channel, info.nvvdd_ch);
+        }
+    } else {
+        printf("Patches: ch[%u] rel[%u..%u]->const ch[%u]; slopes:",
+               info.tgp_channel, info.c0_rel_first, info.c0_rel_last, info.const_channel);
+    }
     for (size_t i = 0; i < info.sense_channel_count; ++i) {
         printf(" ch[%u](%d->32)", info.sense_channels[i], info.sense_slopes[i]);
     }
@@ -1122,7 +1274,7 @@ static int cmd_rollback(int is_auto) {
     return 0;
 }
 
-static int cmd_apply(int allow_non_dell) {
+static int cmd_apply(int allow_non_dell, int force_static_6w) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -1175,8 +1327,9 @@ static int cmd_apply(int allow_non_dell) {
     uint8_t *patched = NULL;
     size_t patched_len = 0;
     vbios_analysis_t pinfo;
+    int used_live_tgp = 0;
     char err[256];
-    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, &patched, &patched_len, &pinfo, err, sizeof(err))) {
+    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, !force_static_6w, &patched, &patched_len, &pinfo, &used_live_tgp, err, sizeof(err))) {
         fprintf(stderr, "ERROR: Patch failed: %s\n", err);
         free_live_context(&ctx);
         return 1;
@@ -1203,6 +1356,9 @@ static int cmd_apply(int allow_non_dell) {
 
     printf("Stock VBIOS backed up (%zu bytes, SHA-256: %s)\n", ctx.live_vbios_len, ctx.live_vbios_sha256);
     printf("Patched VBIOS built  (%zu bytes, SHA-256: %s)\n", patched_len, patched_sha);
+    printf("Patch Mode           : %s\n",
+           used_live_tgp ? "v2 Live NVVDD TGP (real-time GPU wattage + native TGP protection)"
+                         : "v1 Static-6W Fallback (constant rail; requires Afterburner voltage cap)");
 
     printf("Registering dead-man + boot rollback tasks...\n");
     char task_err[1024] = {0};
@@ -1259,15 +1415,29 @@ static int cmd_apply(int allow_non_dell) {
     live_gpu_ctx_t post;
     gather_live_context(&post);
     int verified = (post.nvapi_ok && strcmp(post.live_vbios_sha256, patched_sha) == 0);
-    printf("Post-restart NVAPI readback: %s (SHA-256=%s, power=%.2fW, clk=%u MHz)\n",
+    int v2_health_ok = 1;
+    if (verified && used_live_tgp && post.nvml_ok) {
+        if (post.power_mw > 220000u || ((post.event_reasons & 0x0000000000000004ULL) != 0 && post.gfx_mhz <= 350u)) {
+            v2_health_ok = 0;
+        }
+    }
+    printf("Post-restart NVAPI readback: %s (SHA-256=%s, power=%.2fW, clk=%u MHz, reasons=0x%llx)\n",
            verified ? "MATCH" : "MISMATCH",
            post.live_vbios_sha256,
            post.nvml_ok ? (post.power_mw / 1000.0) : -1.0,
-           post.nvml_ok ? post.gfx_mhz : 0);
+           post.nvml_ok ? post.gfx_mhz : 0,
+           (unsigned long long)post.event_reasons);
     free_live_context(&post);
 
     if (!verified) {
         fprintf(stderr, "ERROR: Driver did not load the override VBIOS. Rolling back.\n");
+        cmd_rollback(1);
+        return 1;
+    }
+    if (!v2_health_ok) {
+        fprintf(stderr,
+                "ERROR: Live NVVDD sensor sanity check failed after restart (re-run with --static-6w / Option 6).\n"
+                "       Auto-rolling back to stock VBIOS.\n");
         cmd_rollback(1);
         return 1;
     }
@@ -1302,7 +1472,12 @@ static int cmd_apply(int allow_non_dell) {
     if (confirmed) {
         clear_rollback_tasks();
         printf("\nSUCCESS: Override confirmed and dead-man timers removed.\n");
-        printf("NEXT IMPORTANT STEP: Use ab-clean-curve.exe / MSI Afterburner to cap GPU voltage (e.g., 800-850 mV).\n");
+        if (used_live_tgp) {
+            printf("Native TGP power protection and live GPU wattage telemetry are active.\n");
+            printf("NEXT STEP (RECOMMENDED): Use ab-clean-curve.exe / MSI Afterburner (e.g., 850 mV) for cooler temps.\n");
+        } else {
+            printf("NEXT IMPORTANT STEP: Use ab-clean-curve.exe / MSI Afterburner to cap GPU voltage (e.g., 800-850 mV).\n");
+        }
         return 0;
     } else {
         printf("\nNo confirmation received — rolling back automatically...\n");
@@ -1366,23 +1541,28 @@ static int cmd_toggle_guard(int enable) {
 }
 
 static void print_usage(void) {
-    printf("dell-nv-210mhz-fix.exe — RTX 30-Series 210 MHz Power-Slope Workaround\n\n");
+    printf("dell-nv-210mhz-fix.exe — RTX 30-Series 210 MHz Workaround (v2 Live NVVDD TGP)\n\n");
     printf("Usage:\n");
     printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
     printf("  dell-nv-210mhz-fix.exe diagnose              Read-only GPU + VBIOS topology check\n");
-    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell]  Apply override + GPU restart + 60s rollback (Admin)\n");
+    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--static-6w]  Apply override + GPU restart + 60s rollback (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
-    printf("  dell-nv-210mhz-fix.exe build-offline <in.bin> <out.bin>   Patch & relocate a ROM offline\n");
+    printf("  dell-nv-210mhz-fix.exe build-offline [--static-6w] <in.bin> <out.bin>   Patch & relocate a ROM offline\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
     if (argc >= 2) {
         if (_wcsicmp(argv[1], L"diagnose") == 0) return cmd_diagnose();
         if (_wcsicmp(argv[1], L"apply") == 0) {
-            int allow_non_dell = (argc >= 3 && _wcsicmp(argv[2], L"--allow-non-dell") == 0);
-            return cmd_apply(allow_non_dell);
+            int allow_non_dell = 0;
+            int force_static_6w = 0;
+            for (int i = 2; i < argc; ++i) {
+                if (_wcsicmp(argv[i], L"--allow-non-dell") == 0) allow_non_dell = 1;
+                else if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
+            }
+            return cmd_apply(allow_non_dell, force_static_6w);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -1391,21 +1571,27 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(argv[1], L"guard-loop") == 0) return cmd_guard_loop();
         if (_wcsicmp(argv[1], L"enable-guard") == 0) return cmd_toggle_guard(1);
         if (_wcsicmp(argv[1], L"disable-guard") == 0) return cmd_toggle_guard(0);
-        if (_wcsicmp(argv[1], L"build-offline") == 0 && argc >= 4) {
-            return cmd_build_offline(argv[2], argv[3]);
+        if (_wcsicmp(argv[1], L"build-offline") == 0) {
+            if (argc >= 5 && _wcsicmp(argv[2], L"--static-6w") == 0) {
+                return cmd_build_offline(argv[3], argv[4], 1);
+            }
+            if (argc >= 4 && _wcsicmp(argv[2], L"--static-6w") != 0) {
+                return cmd_build_offline(argv[2], argv[3], 0);
+            }
         }
         print_usage();
         return 1;
     }
 
     for (;;) {
-        printf("\n=== Dell RTX 30-Series 210 MHz Fix (%s) ===\n",
+        printf("\n=== Dell RTX 30-Series 210 MHz Fix v2 (%s) ===\n",
                is_running_as_admin() ? "Administrator" : "Standard User");
         printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
-        printf("2. Apply 210 MHz Slope Fix (with 60s Auto-Rollback)\n");
+        printf("2. Apply 210 MHz Fix (v2 Live NVVDD TGP + Auto-Fallback, 60s Rollback)\n");
         printf("3. Disable Fix & Restore Stock VBIOS\n");
         printf("4. Enable 87 C Thermal Watchdog\n");
         printf("5. Disable Thermal Watchdog\n");
+        printf("6. Apply v1 Static 6W Fallback (if NVVDD sensor faulty)\n");
         printf("Q. Quit\n");
         printf("Choice: ");
         fflush(stdout);
@@ -1416,7 +1602,8 @@ int wmain(int argc, wchar_t **argv) {
         if (c == 'Q') break;
         if (c == '1') {
             cmd_diagnose();
-        } else if (c == '2') {
+        } else if (c == '2' || c == '6') {
+            int force_static_6w = (c == '6');
             live_gpu_ctx_t pre;
             gather_live_context(&pre);
             int allow_non_dell = 0;
@@ -1425,7 +1612,7 @@ int wmain(int argc, wchar_t **argv) {
                     printf("\n[ERROR] Cannot apply on this non-Dell system (%s).\n",
                            !pre.nvapi_ok ? "no NVIDIA GPU via NVAPI" :
                            !pre.is_ampere_mobile ? "not an Ampere Mobile GPU (0x2410..0x25FF)" :
-                           pre.analysis.already_patched ? "slope fix already active" :
+                           pre.analysis.already_patched ? "fix already active" :
                            pre.analysis_err);
                     free_live_context(&pre);
                     continue;
@@ -1448,11 +1635,16 @@ int wmain(int argc, wchar_t **argv) {
             free_live_context(&pre);
             if (!is_running_as_admin()) {
                 printf("Requesting Administrator elevation...\n");
-                if (!relaunch_as_admin(allow_non_dell ? L"apply --allow-non-dell" : L"apply")) {
+                const wchar_t *elev_args =
+                    (allow_non_dell && force_static_6w) ? L"apply --allow-non-dell --static-6w" :
+                    allow_non_dell ? L"apply --allow-non-dell" :
+                    force_static_6w ? L"apply --static-6w" :
+                    L"apply";
+                if (!relaunch_as_admin(elev_args)) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
-                cmd_apply(allow_non_dell);
+                cmd_apply(allow_non_dell, force_static_6w);
             }
         } else if (c == '3' || c == '4' || c == '5') {
             if (!is_running_as_admin()) {

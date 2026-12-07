@@ -28,21 +28,32 @@ foreach ($t in $targets) {
 
 Write-Host "`n=== Running GPU Verification Suite (Offline + Read-Only Live) ==="
 
-# Test 1: Exact byte-for-byte VBIOS equivalence against proven Dell G15 5510 relocated slope payload
+# Test 1: Exact byte-for-byte VBIOS equivalence against proven Dell G15 5510 v2 Live NVVDD TGP + v1 Static-6W
 $stockRom = Join-Path $kitRoot '..\evidence\runs\nvapi-running-vbios-20261109.bin'
-$expectedRelocHash = '8BCEBB313011F95CF879751BF11685E58495CE02C2A7D3F946CD60B5C4754153'
+$expectedV2Hash = '29F1533EA582A239DBAD31C68F22A9D41294922C249C5E29C719A8B2D4A7150D'
+$expectedV1Hash = '8BCEBB313011F95CF879751BF11685E58495CE02C2A7D3F946CD60B5C4754153'
 if (Test-Path -LiteralPath $stockRom) {
     $tmpOut = Join-Path $env:TEMP 'test-dell-nv-210mhz-reloc.bin'
     if (Test-Path -LiteralPath $tmpOut) { Remove-Item -LiteralPath $tmpOut -Force }
     & (Join-Path $binDir 'dell-nv-210mhz-fix.exe') build-offline $stockRom $tmpOut
-    if ($LASTEXITCODE -ne 0) { throw 'build-offline failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'build-offline (v2) failed' }
     $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpOut).Hash
     $actualLen  = (Get-Item -LiteralPath $tmpOut).Length
     Remove-Item -LiteralPath $tmpOut -Force
-    if ($actualHash -ne $expectedRelocHash -or $actualLen -ne 516608) {
-        throw "VBIOS relocation mismatch! got $actualLen bytes $actualHash, expected 516608 bytes $expectedRelocHash"
+    if ($actualHash -ne $expectedV2Hash -or $actualLen -ne 516608) {
+        throw "VBIOS v2 mismatch! got $actualLen bytes $actualHash, expected 516608 bytes $expectedV2Hash"
     }
-    Write-Host "[PASS] Test 1: build-offline matches proven relocated VBIOS byte-for-byte (516,608 B, $actualHash)"
+    Write-Host "[PASS] Test 1a: build-offline (v2 Live NVVDD TGP) matches byte-for-byte (516,608 B, $actualHash)"
+
+    & (Join-Path $binDir 'dell-nv-210mhz-fix.exe') build-offline --static-6w $stockRom $tmpOut
+    if ($LASTEXITCODE -ne 0) { throw 'build-offline (--static-6w) failed' }
+    $v1Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpOut).Hash
+    $v1Len  = (Get-Item -LiteralPath $tmpOut).Length
+    Remove-Item -LiteralPath $tmpOut -Force
+    if ($v1Hash -ne $expectedV1Hash -or $v1Len -ne 516608) {
+        throw "VBIOS v1 fallback mismatch! got $v1Len bytes $v1Hash, expected 516608 bytes $expectedV1Hash"
+    }
+    Write-Host "[PASS] Test 1b: build-offline (--static-6w fallback) matches byte-for-byte (516,608 B, $v1Hash)"
 } else {
     Write-Host "[SKIP] Test 1: Local reference ROM not found on this machine."
 }
