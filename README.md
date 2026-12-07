@@ -73,11 +73,29 @@ For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`G
 
 The [GPU-Z specification screenshot](evidence/screenshots/highlights/03-gpu-specifications.png) records the GPU, driver, VBIOS version, and memory details from the investigation.
 
+## Common Symptoms & FAQ
+
+**How do I know if my laptop has this exact `210 MHz` bug?**
+Open **GPU-Z** (Sensors tab) or **HWiNFO64** while plugged into AC power and running a 3D load:
+- **GPU Clock** is stuck at **`210 MHz`** (sometimes `210–308 MHz`) even though **GPU Temperature** is cool (`35–60 °C`).
+- **Board Power Draw** reports an impossible frozen number — most commonly **`752.67 W` / `752.7 W`**, **`624 W`**, or anything `> 250 W` at idle — and **PerfCap Reason** stays locked on **`Pwr`** (`SW Power Cap: Active`).
+- Run `dell-nv-210mhz-fix.exe diagnose --report` (100% read-only) to confirm automatically before changing anything.
+
+**Does this flash my GPU VBIOS chip or risk bricking my motherboard?**
+**No.** `dell-nv-210mhz-fix.exe` never flashes the physical SPI ROM chip. It patches a copy of your own VBIOS in RAM and writes it to Windows' reversible driver registry override (`REG_BINARY vbios`), backed by a **60-second dead-man rollback** and boot rollback task. Running `remove` (or reinstalling drivers with DDU) restores stock immediately.
+
+**Does it work on non-Dell laptops (ASUS TUF, MSI, HP, Lenovo, Tongfang/Hansung)?**
+**Yes** for affected **NVIDIA RTX 30-series Mobile (`GA10x`: RTX 3050, 3050 Ti, 3060, 3070, 3070 Ti, 3080)** laptops with the same frozen external power-rail fault (e.g., open shunt resistor or faulty `NCP45491` / power-monitor input channel). Pass `--allow-non-dell` (or choose interactive Option `2`).
+
+**Why did my GPU revert to `210 MHz` after a Windows or NVIDIA driver update?**
+A clean NVIDIA driver install replaces the GPU driver registry key. Run `dell-nv-210mhz-fix.exe check-reapply` to detect whether the override was cleared and reapply it cleanly from your current VBIOS.
+
 ## Find your way around
 
 | Location | Purpose |
 | --- | --- |
 | [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md) | Standalone Dell RTX 30-series executables (`dell-nv-210mhz-fix.exe`, `ab-clean-curve.exe`), C11 source, and user guides. |
+| [`llms.txt`](llms.txt) | Concise machine-readable project specification (symptoms, scope, CLI commands, and safety gates) for AI assistants and search crawlers. |
 | [tools/](tools/README.md) | The machine-specific on/off switch, read-only captures, and historical experiment scripts. |
 | [evidence/](evidence/README.md) | Results, analysis, raw captures, and the image required by the switch. |
 | [Investigation write-up](RTX-Mobile-P8-Lock-Writeup.md) | Historical diagnosis and background; later findings are linked at the top. |
