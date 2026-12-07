@@ -16,10 +16,12 @@ You have this bug if all of the following match:
 ## 2. How `dell-nv-210mhz-fix.exe` Fixes It Safely
 
 1. **No GPU Flashing:** Reads your laptop's **own running VBIOS** straight from the NVIDIA driver via `nvapi64.dll` (so it preserves your exact board ID, fan tables, memory timings, and TGP).
-2. **Dynamic Topology Patch (v2 Live `NVVDD` TGP + Automatic v1 Fallback):**
-   - **v2 Live `NVVDD` TGP (default when `Live Silicon Ch` + free `rel[]` slots exist):** Leaves shared relationships untouched, writes `1.00×const + 1.25×MSVDD + 1.50×NVVDD` into unused `rel[]` slots, and points `C0` there—bypassing the dead `22.715 V` board sensor while restoring **live wattage reporting (`~21–31 W` idle → `~68 W` undervolted → `~126–140 W` stock)** and **native NVIDIA TGP protection**.
+2. **Dynamic Topology Patch (v2.1 Full Live Telemetry + Automatic v1 Fallback):**
+   - **v2.1 Full Live Telemetry (default when `Live Silicon Ch` + free `rel[]` slots exist):** Leaves shared relationships untouched and writes into unused `rel[]` slots (`rel[15..19]`):
+     - `C0` (`Board Power Draw`) → `1.00×const + 1.25×MSVDD + 1.50×NVVDD` (restores **live wattage + native NVIDIA TGP protection**)
+     - `C1` & `C11` (`GPU Chip Power Draw`) → pure physical silicon `1.00×MSVDD + 1.00×NVVDD` (which also makes stock `C12` `PWR_SRC = C0 - C11` live VRAM + VRM + board overhead, e.g. GPU-Z `24.8 W Board = 13.1 W Chip + 11.7 W PWR_SRC`)
    - **v1 Static-6W Fallback (automatic if no live silicon channels, or forced via `--static-6w` / Option `6`):** Points `C0` directly to the constant-power rail (`~6.1 W`) if the `NVVDD` sensor itself is faulty.
-   - In **both modes**, scales broken `class-5` input current-sense channels (`4096 -> 32`, i.e., `1/128`), rewires `C12`, and updates the 8-bit ROM checksum.
+   - In **both modes**, scales broken `class-5` input rails `ch[3]`/`ch[5]` (`4096 -> 32`, keeping `pol[9]`'s `8 A` cap muted) and updates the 8-bit ROM checksum.
 3. **EFI GOP Gap Relocation:** Strips the intervening EFI GOP image (`code_type = 0x03`) so the patched VBIOS shrinks below NVIDIA driver's **`524,288`-byte (`512 KiB`)** registry override buffer ceiling.
 4. **Triple Rollback Protection:**
    - Backs up your untouched stock VBIOS to `bin\backups\stock-vbios-backup.bin`.

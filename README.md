@@ -6,17 +6,17 @@ This project documents a Dell G15 5510 RTX 3060 Laptop GPU that reported implaus
 
 For **Dell / Alienware** laptops by default — and **non-Dell RTX 30-series (`GA10x`) laptops** via explicit opt-in (`--allow-non-dell` or confirming interactive Option `2`) — hitting the `210 MHz` `SW Power Cap: Active` bug with frozen impossible wattage (`> 250 W` at idle), use the standalone zero-dependency Windows executables in [`dell-210mhz-toolkit/`](dell-210mhz-toolkit/README.md):
 
-- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** *(v2 Live `NVVDD` TGP)* — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), rewires the TGP policy channel (`C0`) off the broken input-rail sensor onto the GPU's **healthy live silicon power rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD`)** (restoring **live wattage telemetry and native TGP / Dynamic Boost protection** on modern drivers, with automatic/CLI `--static-6w` fallback to the v1 constant rail), scales broken `class-5` slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
+- **[`dell-nv-210mhz-fix.exe`](dell-210mhz-toolkit/bin/dell-nv-210mhz-fix.exe)** *(v2.1 Full Live Telemetry)* — Dynamically reads each laptop's **own running VBIOS** via NVAPI, parses BIT + Power Budget (`0x30`) + Power Topology (`0x20`), rewires `C0` (`Board Power Draw`) to **healthy live silicon rails (`1.00×const + 1.25×MSVDD + 1.50×NVVDD`)** and `C1`/`C11` (`GPU Chip Power Draw`) to **pure live silicon (`1.00×MSVDD + 1.00×NVVDD`)** (keeping `C12` `PWR_SRC = Board - GPU Chip` live too, restoring **live wattage telemetry and native TGP / Dynamic Boost protection** on modern drivers, with automatic & `--static-6w` fallback to v1), scales broken `class-5` slopes (`4096 -> 32`), strips the EFI GOP gap below `512 KiB`, writes a reversible `REG_BINARY vbios` driver override (**no permanent GPU SPI flash**), and arms a **60-second dead-man rollback**, **boot rollback**, and optional **87 °C thermal watchdog**.
 - **[`ab-clean-curve.exe`](dell-210mhz-toolkit/bin/ab-clean-curve.exe)** — Clean MSI Afterburner VF-curve generator (`1,702 MHz @ 800 mV` Cool / `1,850 MHz @ 850 mV` Balanced / Custom) built directly from `[Profile1]` stock data so you avoid the stale-base `800 mV` clamping bug and `+28 MHz` thermal-bin overshoot.
 
 **Start here for the toolkit:** [Toolkit README](dell-210mhz-toolkit/README.md) • [Guide 01 — 210 MHz Fix](dell-210mhz-toolkit/docs/01-DELL-NVIDIA-210MHZ-FIX.md) • [Guide 02 — Clean Afterburner Curve](dell-210mhz-toolkit/docs/02-CLEAN-AFTERBURNER-UNDERVOLT.md)
 
-### Live `v2` Restoration Verified (`Dell G15 5510`, Driver `610.62`)
+### Live `v2.1` Restoration Verified (`Dell G15 5510`, Driver `610.62`)
 
-- **Desktop idle:** `~21–31 W / 115 W` (`ch[0]` tracks real GPU load instead of a flat `6.1 W` constant)
-- **Gaming (`850 mV` Profile 5, Clair Obscur: Expedition 33):** `62.7–72.1 W` (`1,800 MHz` core / `7,301 MHz` memory / `71 °C`, `SW Power Cap: Not Active`)
+- **GPU-Z live split (`v2.1` idle):** **`24.8 W` Board Power** = **`13.1 W` GPU Chip (`MSVDD + NVVDD`)** + **`11.7 W` `PWR_SRC` (VRAM + VRM + board)** (`8-Pin #1` & `MVDDC` stay muted at `1/128` for `8 A` policy safety).
+- **Gaming (`850 mV` Profile 5, Clair Obscur: Expedition 33):** `62.7–72.1 W` Board Power (`1,800 MHz` core / `7,301 MHz` memory / `71 °C`, `SW Power Cap: Not Active`)
 - **Unlimited-FPS stock curve test (`1.081 V`):** climbed to **`125.9–130.6 W` (`140.15 W` peak)** and cleanly engaged native voltage/clock modulation (`1,920 MHz @ 1.081 V → 1,387 MHz @ 0.763 V → 1,920 MHz`), without dropping to `210 MHz`.
-- Also offline-verified (`build-offline` v2 Live TGP) across 10 reference Ampere Mobile VBIOS images spanning **Dell, ASUS, HP, and MSI** (`RTX 3050 / 3050 Ti GA107`, `RTX 3060 GA106`, `RTX 3070 / 3070 Ti / 3080 8GB & 16GB GA104`).
+- Also offline-verified (`build-offline` v2.1 Full Live Telemetry) across 10 reference Ampere Mobile VBIOS images spanning **Dell, ASUS, HP, and MSI** (`RTX 3050 / 3050 Ti GA107`, `RTX 3060 GA106`, `RTX 3070 / 3070 Ti / 3080 8GB & 16GB GA104`).
 
 ### Confirmed Working Systems
 

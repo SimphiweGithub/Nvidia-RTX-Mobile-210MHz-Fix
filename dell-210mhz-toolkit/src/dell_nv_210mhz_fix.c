@@ -196,6 +196,9 @@ typedef struct {
     int has_c12_rewire;
     uint8_t c12_idx;
     uint8_t c12_mem_sense;
+    uint8_t c12_sub_ch;
+    uint8_t chip_channels[4];
+    size_t chip_channel_count;
     int has_live_nvvdd;
     int has_msvdd;
     uint8_t msvdd_ch;
@@ -204,6 +207,7 @@ typedef struct {
     int32_t nvvdd_slope;
     int free_rel_start;
     int free_rel_count;
+    int has_chip_live_slots;
     int already_patched; /* 0 = stock, 1 = v1 static-6W, 2 = v2 live-NVVDD TGP */
 } vbios_analysis_t;
 
@@ -419,6 +423,19 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
             }
         }
     }
+    /* Also scan any remaining class-5 channels (in case live v2.1 ROM detached them from class-2) */
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        if (seen[ch]) continue;
+        const uint8_t *tc = rom + ch_base + (size_t)ch * ch_sz;
+        if (tc[0] == 5) {
+            seen[ch] = 1;
+            if (out->sense_channel_count < 8) {
+                size_t idx = out->sense_channel_count++;
+                out->sense_channels[idx] = ch;
+                out->sense_slopes[idx] = rd_i32(tc + 6);
+            }
+        }
+    }
     if (out->sense_channel_count == 0) {
         snprintf(err, err_sz, "No class-5 current-sense channels found in power topology");
         return 0;
@@ -444,9 +461,29 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
                         out->has_c12_rewire = 1;
                         out->c12_idx        = ch;
                         out->c12_mem_sense  = srel[1];
+                        out->c12_sub_ch     = r1[1];
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    /* Discover GPU Chip Power class-2 channels (ch[1], ch[11]) summing class-5 +4096 and -4096 */
+    for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
+        if (ch == out->tgp_channel || (out->has_c12_rewire && ch == out->c12_idx)) continue;
+        const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
+        if (rec[0] != 2) continue;
+        uint8_t rf = rec[14], rl = rec[15];
+        if ((uint8_t)(rf + 1u) != rl || rl >= rel_cnt) continue;
+        const uint8_t *r0 = rom + rel_base + (size_t)rf * rel_sz;
+        const uint8_t *r1 = rom + rel_base + (size_t)rl * rel_sz;
+        if (r0[0] == 1 && r1[0] == 1 && r0[1] < ch_cnt && r1[1] < ch_cnt &&
+            rd_i32(r0 + 2) == 4096 && rd_i32(r1 + 2) == -4096 &&
+            rom[ch_base + (size_t)r0[1] * ch_sz] == 5 &&
+            rom[ch_base + (size_t)r1[1] * ch_sz] == 5) {
+            if (out->chip_channel_count < 4) {
+                out->chip_channels[out->chip_channel_count++] = ch;
             }
         }
     }
@@ -494,20 +531,27 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
         }
     }
     if (out->has_live_nvvdd) {
-        int need = out->has_msvdd ? 3 : 2;
-        for (int pass = 0; pass < 2 && out->free_rel_start < 0; ++pass) {
-            int start_min = (pass == 0) ? (max_used_rel + 1) : 0;
-            int start_max = (pass == 0) ? ((int)rel_cnt - need) : (max_used_rel - need + 1);
-            for (int s = start_min; s <= start_max; ++s) {
-                int ok = 1;
-                for (int k = 0; k < need; ++k) {
-                    const uint8_t *rp = rom + rel_base + (size_t)(s + k) * rel_sz;
-                    if (used_rel[s + k] || !is_zero_rel(rp, rel_sz)) { ok = 0; break; }
-                }
-                if (ok) {
-                    out->free_rel_start = s;
-                    out->free_rel_count = need;
-                    break;
+        int c0_need = out->has_msvdd ? 3 : 2;
+        int chip_need = (out->chip_channel_count > 0) ? (out->has_msvdd ? 2 : 1) : 0;
+        int tries[2] = { c0_need + chip_need, c0_need };
+        int try_cnt = (chip_need > 0) ? 2 : 1;
+        for (int ti = 0; ti < try_cnt && out->free_rel_start < 0; ++ti) {
+            int need = tries[ti];
+            for (int pass = 0; pass < 2 && out->free_rel_start < 0; ++pass) {
+                int start_min = (pass == 0) ? (max_used_rel + 1) : 0;
+                int start_max = (pass == 0) ? ((int)rel_cnt - need) : (max_used_rel - need + 1);
+                for (int s = start_min; s <= start_max; ++s) {
+                    int ok = 1;
+                    for (int k = 0; k < need; ++k) {
+                        const uint8_t *rp = rom + rel_base + (size_t)(s + k) * rel_sz;
+                        if (used_rel[s + k] || !is_zero_rel(rp, rel_sz)) { ok = 0; break; }
+                    }
+                    if (ok) {
+                        out->free_rel_start = s;
+                        out->free_rel_count = need;
+                        out->has_chip_live_slots = (ti == 0 && chip_need > 0) ? 1 : 0;
+                        break;
+                    }
                 }
             }
         }
@@ -570,8 +614,12 @@ static int patch_and_relocate_vbios(
     /* 1. Rewire C0 (TGP sum channel): v2 live silicon sensors (1.00*const + 1.25*MSVDD + 1.50*NVVDD)
      *    or v1 fallback (const_channel only). Never touches shared rel[1..2] when writing free slots. */
     uint8_t *c0 = work + ch_base + (size_t)out_info->tgp_channel * ch_sz;
+    int used_live = 0;
+    int used_chip_live = 0;
+    int skip_c12_rewire = 0;
     if (prefer_live_tgp && out_info->has_live_nvvdd && out_info->free_rel_start >= 0) {
         int s = out_info->free_rel_start;
+        int c0_need = out_info->has_msvdd ? 3 : 2;
         uint8_t *r0 = work + rel_base + (size_t)s * rel_sz;
         memset(r0, 0, rel_sz);
         r0[0] = 1; r0[1] = out_info->const_channel; wr_i32(r0 + 2, 4096);
@@ -592,7 +640,36 @@ static int patch_and_relocate_vbios(
             c0[14] = (uint8_t)s;
             c0[15] = (uint8_t)(s + 1);
         }
-        if (out_used_live_tgp) *out_used_live_tgp = 1;
+
+        if (out_info->has_chip_live_slots && out_info->chip_channel_count > 0) {
+            int cs = s + c0_need;
+            uint8_t chip_first = (uint8_t)cs;
+            uint8_t chip_last  = (uint8_t)cs;
+            if (out_info->has_msvdd) {
+                uint8_t *cr0 = work + rel_base + (size_t)cs * rel_sz;
+                uint8_t *cr1 = work + rel_base + (size_t)(cs + 1) * rel_sz;
+                memset(cr0, 0, rel_sz);
+                memset(cr1, 0, rel_sz);
+                cr0[0] = 1; cr0[1] = out_info->msvdd_ch; wr_i32(cr0 + 2, 4096); /* 1.00x MSVDD */
+                cr1[0] = 1; cr1[1] = out_info->nvvdd_ch; wr_i32(cr1 + 2, 4096); /* 1.00x NVVDD */
+                chip_last = (uint8_t)(cs + 1);
+            } else {
+                uint8_t *cr0 = work + rel_base + (size_t)cs * rel_sz;
+                memset(cr0, 0, rel_sz);
+                cr0[0] = 1; cr0[1] = out_info->nvvdd_ch; wr_i32(cr0 + 2, 4096); /* 1.00x NVVDD */
+            }
+            for (size_t i = 0; i < out_info->chip_channel_count; ++i) {
+                uint8_t *cc = work + ch_base + (size_t)out_info->chip_channels[i] * ch_sz;
+                cc[14] = chip_first;
+                cc[15] = chip_last;
+                if (out_info->has_c12_rewire && out_info->chip_channels[i] == out_info->c12_sub_ch) {
+                    skip_c12_rewire = 1; /* Leave C12 = ch[0] - ch[11] live for PWR_SRC */
+                }
+            }
+            used_chip_live = 1;
+        }
+        used_live = 1;
+        if (out_used_live_tgp) *out_used_live_tgp = used_chip_live ? 2 : 1;
     } else {
         uint8_t const_rel = 0;
         int found_const_rel = 0;
@@ -612,9 +689,10 @@ static int patch_and_relocate_vbios(
         c0[14] = const_rel;
         c0[15] = const_rel;
     }
+    (void)used_live;
 
-    /* 2. Rewire derived C12 if present: C12 = mem_sense + const_channel */
-    if (out_info->has_c12_rewire) {
+    /* 2. Rewire derived C12 if present and not kept live by v2.1: C12 = mem_sense + const_channel */
+    if (out_info->has_c12_rewire && !skip_c12_rewire) {
         uint8_t *c12 = work + ch_base + (size_t)out_info->c12_idx * ch_sz;
         uint8_t *r0  = work + rel_base + (size_t)c12[14] * rel_sz;
         uint8_t *r1  = work + rel_base + (size_t)c12[15] * rel_sz;
@@ -1147,7 +1225,17 @@ static int cmd_diagnose(void) {
                 printf("ch[%u](slope=%d)", a->nvvdd_ch, a->nvvdd_slope);
             }
             if (a->free_rel_start >= 0) {
-                printf(" | free rel[%d..%d] -> v2 Live TGP READY", a->free_rel_start, a->free_rel_start + a->free_rel_count - 1);
+                if (a->has_chip_live_slots && a->chip_channel_count > 0) {
+                    printf(" | chip=");
+                    for (size_t i = 0; i < a->chip_channel_count; ++i) {
+                        printf("%sch[%u]", i ? "," : "", a->chip_channels[i]);
+                    }
+                    printf(" | free rel[%d..%d] -> v2.1 Full Live Telemetry READY",
+                           a->free_rel_start, a->free_rel_start + a->free_rel_count - 1);
+                } else {
+                    printf(" | free rel[%d..%d] -> v2 Live TGP READY",
+                           a->free_rel_start, a->free_rel_start + a->free_rel_count - 1);
+                }
             } else {
                 printf(" | no free rel slots (v1 static-6w fallback)");
             }
@@ -1196,17 +1284,29 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, in
     sha256_hex(out_buf, out_len, out_sha);
     printf("Input  : %zu bytes (SHA-256: %s)\n", in_len, in_sha);
     printf("Output : %zu bytes (SHA-256: %s)\n", out_len, out_sha);
-    printf("Mode   : %s\n", used_live ? "v2 Live NVVDD TGP" : "v1 Static-6W Fallback");
+    printf("Mode   : %s\n",
+           used_live == 2 ? "v2.1 Live NVVDD TGP + GPU Chip + PWR_SRC" :
+           used_live == 1 ? "v2 Live NVVDD TGP" :
+                            "v1 Static-6W Fallback");
     if (used_live) {
+        int c0_last = info.free_rel_start + (info.has_msvdd ? 2 : 1);
         if (info.has_msvdd) {
-            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.25x ch[%u]+1.50x ch[%u]; slopes:",
-                   info.tgp_channel, info.free_rel_start, info.free_rel_start + 2,
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.25x ch[%u]+1.50x ch[%u]",
+                   info.tgp_channel, info.free_rel_start, c0_last,
                    info.const_channel, info.msvdd_ch, info.nvvdd_ch);
         } else {
-            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.60x ch[%u]; slopes:",
-                   info.tgp_channel, info.free_rel_start, info.free_rel_start + 1,
+            printf("Patches: ch[%u] rel[%d..%d]->const ch[%u]+1.60x ch[%u]",
+                   info.tgp_channel, info.free_rel_start, c0_last,
                    info.const_channel, info.nvvdd_ch);
         }
+        if (used_live == 2 && info.chip_channel_count > 0) {
+            printf("; chip ");
+            for (size_t i = 0; i < info.chip_channel_count; ++i) {
+                printf("%sch[%u]", i ? "," : "", info.chip_channels[i]);
+            }
+            printf("->rel[%d..%d]", c0_last + 1, info.free_rel_start + info.free_rel_count - 1);
+        }
+        printf("; slopes:");
     } else {
         printf("Patches: ch[%u] rel[%u..%u]->const ch[%u]; slopes:",
                info.tgp_channel, info.c0_rel_first, info.c0_rel_last, info.const_channel);
@@ -1214,7 +1314,9 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, in
     for (size_t i = 0; i < info.sense_channel_count; ++i) {
         printf(" ch[%u](%d->32)", info.sense_channels[i], info.sense_slopes[i]);
     }
-    if (info.has_c12_rewire) printf("; ch[%u](ch[%u]+ch[%u])", info.c12_idx, info.c12_mem_sense, info.const_channel);
+    if (info.has_c12_rewire && used_live != 2) {
+        printf("; ch[%u](ch[%u]+ch[%u])", info.c12_idx, info.c12_mem_sense, info.const_channel);
+    }
     printf("\n");
     free(in_buf);
     free(out_buf);

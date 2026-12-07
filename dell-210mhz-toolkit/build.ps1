@@ -30,7 +30,7 @@ Write-Host "`n=== Running GPU Verification Suite (Offline + Read-Only Live) ==="
 
 # Test 1: Exact byte-for-byte VBIOS equivalence against proven Dell G15 5510 v2 Live NVVDD TGP + v1 Static-6W
 $stockRom = Join-Path $kitRoot '..\evidence\runs\nvapi-running-vbios-20261109.bin'
-$expectedV2Hash = '29F1533EA582A239DBAD31C68F22A9D41294922C249C5E29C719A8B2D4A7150D'
+$expectedV2Hash = 'E9D259D4A047649CDE378DAB26723959CCFF398660406159B31BCEABEB7B6D9F'
 $expectedV1Hash = '8BCEBB313011F95CF879751BF11685E58495CE02C2A7D3F946CD60B5C4754153'
 if (Test-Path -LiteralPath $stockRom) {
     $tmpOut = Join-Path $env:TEMP 'test-dell-nv-210mhz-reloc.bin'
