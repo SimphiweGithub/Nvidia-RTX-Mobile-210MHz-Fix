@@ -22,8 +22,7 @@
 #define SUBSYS_VENDOR_DELL   0x1028u
 #define AMPERE_DEV_MIN       0x2410u
 #define AMPERE_DEV_MAX       0x25FFu
-#define MAX_REG_VBIOS_SIZE     0x80000u  /* 512 KiB driver registry buffer cap (Turing/Ampere) */
-#define MAX_REG_VBIOS_SIZE_ADA 0x100000u /* 1 MiB experimental driver registry buffer cap (Ada AD10x) */
+#define MAX_REG_VBIOS_SIZE     0x80000u  /* 512 KiB hard driver/GSP registry buffer cap (Turing/Ampere/Ada) */
 #define NVAPI_VBIOS_MAX_BUF    0xFA000u  /* Max buffer size accepted by NvAPI_GPU_GetVBIOSImage */
 
 static int is_ampere_mobile_did(uint16_t did) {
@@ -190,6 +189,9 @@ static int32_t rd_i32(const uint8_t *p) {
     int32_t v;
     memcpy(&v, p, 4);
     return v;
+}
+static void wr_u16(uint8_t *p, uint16_t v) {
+    memcpy(p, &v, 2);
 }
 static void wr_u32(uint8_t *p, uint32_t v) {
     memcpy(p, &v, 4);
@@ -624,6 +626,474 @@ static int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *o
     return 1;
 }
 
+/* ---------------- Universal <= 512 KiB Ada Mobile Relocator ---------------- */
+
+typedef struct {
+    size_t   start;
+    size_t   length;
+    uint8_t  type;
+    uint16_t sig;
+    size_t   ds;
+    size_t   npde;
+    int      has_npde;
+    int      last;
+} ada_rom_img_t;
+
+typedef struct {
+    size_t off;
+    int    is_m;
+} ada_ptr_site_t;
+
+static uint32_t ada_reloc_addr(
+    uint32_t val,
+    uint32_t low0, uint32_t low1,
+    uint32_t vfe0, uint32_t vfe1,
+    uint32_t tail0, uint32_t tail1,
+    uint32_t dest_low, uint32_t dest_tail
+) {
+    if (val >= low0 && val < low1) return val - low0 + dest_low;
+    if (val >= vfe0 && val < vfe1) return val - (vfe0 - low0);
+    if (val >= tail0 && val < tail1) return val - tail0 + dest_tail;
+    return val;
+}
+
+static int ada_has_rom_hdr(const uint8_t *buf, size_t len, size_t at, uint16_t sig) {
+    if (at + 0x1Au > len) return 0;
+    size_t rel = rd_u16(buf + at + 0x18u);
+    if (at + rel + 4u > len) return 0;
+    if (sig == 0xAA55u) return memcmp(buf + at + rel, "PCIR", 4) == 0;
+    return (memcmp(buf + at + rel, "PCIR", 4) == 0 || memcmp(buf + at + rel, "NPDS", 4) == 0);
+}
+
+static int relocate_ada_mobile_to_512k(
+    const uint8_t *raw, size_t raw_len,
+    const vbios_analysis_t *info,
+    uint8_t **out_buf, size_t *out_len,
+    char *err, size_t err_sz
+) {
+    *out_buf = NULL;
+    *out_len = 0;
+
+    /* 1. Walk logical PCI/NPDS/NPDE image chain starting at 0 (EFI GOP already stripped) */
+    ada_rom_img_t imgs[8];
+    size_t img_cnt = 0;
+    size_t at = 0;
+    while (img_cnt < 8u) {
+        if (at + 0x1Au > raw_len) {
+            snprintf(err, err_sz, "Ada reloc: image header outside buffer at 0x%zx", at);
+            return 0;
+        }
+        uint16_t sig = rd_u16(raw + at);
+        if (sig != 0xAA55u && sig != 0x4E56u) {
+            snprintf(err, err_sz, "Ada reloc: unexpected ROM signature 0x%04X at 0x%zx", sig, at);
+            return 0;
+        }
+        size_t ds = at + rd_u16(raw + at + 0x18u);
+        if (ds + 0x18u > raw_len ||
+            memcmp(raw + ds, sig == 0xAA55u ? "PCIR" : "NPDS", 4) != 0) {
+            snprintf(err, err_sz, "Ada reloc: missing PCIR/NPDS structure at 0x%zx", at);
+            return 0;
+        }
+        uint16_t blocks = rd_u16(raw + ds + 0x10u);
+        int last = (raw[ds + 0x15u] & 0x80u) != 0;
+        size_t npde = (ds + rd_u16(raw + ds + 0x0Au) + 0xFu) & ~(size_t)0xFu;
+        int has_npde = 0;
+        if (npde + 0x0Cu <= raw_len && memcmp(raw + npde, "NPDE", 4) == 0) {
+            uint16_t rev = rd_u16(raw + npde + 4u);
+            if (rev == 0x0100u || rev == 0x0101u) {
+                has_npde = 1;
+                blocks = rd_u16(raw + npde + 8u);
+                if (rd_u16(raw + npde + 6u) >= 0x0Bu) {
+                    last = (raw[npde + 0x0Au] & 0x80u) != 0;
+                }
+            }
+        }
+        size_t ilen = (size_t)blocks * 512u;
+        if (ilen == 0 || at + ilen > raw_len) {
+            snprintf(err, err_sz, "Ada reloc: invalid image length %zu at 0x%zx", ilen, at);
+            return 0;
+        }
+        imgs[img_cnt].start    = at;
+        imgs[img_cnt].length   = ilen;
+        imgs[img_cnt].type     = raw[ds + 0x14u];
+        imgs[img_cnt].sig      = sig;
+        imgs[img_cnt].ds       = ds;
+        imgs[img_cnt].npde     = npde;
+        imgs[img_cnt].has_npde = has_npde;
+        imgs[img_cnt].last     = last;
+        img_cnt++;
+        at += ilen;
+        if (last) break;
+    }
+
+    if (img_cnt < 3u || imgs[0].type != 0x00u || imgs[0].sig != 0xAA55u || imgs[0].length != info->legacy_len) {
+        snprintf(err, err_sz, "Ada reloc: unexpected ROM chain (count=%zu, first_type=0x%02X)",
+                 img_cnt, img_cnt ? imgs[0].type : 0xFFu);
+        return 0;
+    }
+    for (size_t i = 1; i < img_cnt; ++i) {
+        if (imgs[i].type != 0xE0u || imgs[i].sig != 0x4E56u) {
+            snprintf(err, err_sz, "Ada reloc: expansion image %zu is not NVIDIA 0xE0/NPDS", i);
+            return 0;
+        }
+    }
+    const ada_rom_img_t *last_img = &imgs[img_cnt - 1u];
+    if (!last_img->has_npde) {
+        snprintf(err, err_sz, "Ada reloc: final NPDS image missing NPDE header");
+        return 0;
+    }
+    size_t view_len = at;
+    size_t legacy_len = imgs[0].length;
+
+    /* 2. Parse BIT tokens & collect all 32-bit pointer sites */
+    size_t bit_off = info->bit_offset - info->legacy_base;
+    static const uint8_t bit_sig[6] = {0xFF, 0xB8, 'B', 'I', 'T', 0x00};
+    if (bit_off + 12u > legacy_len || memcmp(raw + bit_off, bit_sig, 6) != 0) {
+        snprintf(err, err_sz, "Ada reloc: BIT header mismatch at 0x%zx", bit_off);
+        return 0;
+    }
+    uint8_t b_hs = raw[bit_off + 8u];
+    uint8_t b_ts = raw[bit_off + 9u];
+    uint8_t b_cnt = raw[bit_off + 10u];
+    size_t p_off = 0, p_sz = 0, c_off = 0, c_sz = 0, m_off = 0, m_sz = 0;
+    size_t flcn_tok_off = 0, flcn_tok_sz = 0, i_off = 0, i_sz = 0;
+    size_t tok_data[64];
+    size_t tok_data_cnt = 0;
+    for (uint8_t k = 0; k < b_cnt; ++k) {
+        const uint8_t *t = raw + bit_off + b_hs + (size_t)k * b_ts;
+        uint8_t tid = t[0], tver = t[1];
+        uint16_t tsz = rd_u16(t + 2u);
+        uint16_t td  = rd_u16(t + 4u);
+        if (td > 0 && tok_data_cnt < 64u) tok_data[tok_data_cnt++] = td;
+        if (tid == 'P' && tver == 2u) { p_off = td; p_sz = tsz; }
+        else if (tid == 'C' && tver == 2u) { c_off = td; c_sz = tsz; }
+        else if (tid == 'M' && tver == 2u) { m_off = td; m_sz = tsz; }
+        else if (tid == 'p' && tver == 2u) { flcn_tok_off = td; flcn_tok_sz = tsz; }
+        else if (tid == 'i' && tver == 2u) { i_off = td; i_sz = tsz; }
+    }
+    if (!p_off || p_sz < 0xECu || !c_off || c_sz < 4u || !m_off || m_sz < 9u ||
+        !flcn_tok_off || flcn_tok_sz != 4u || !i_off || i_sz < 0x6Eu ||
+        p_off + p_sz > legacy_len || c_off + c_sz > legacy_len ||
+        m_off + m_sz > legacy_len || i_off + i_sz > legacy_len) {
+        snprintf(err, err_sz, "Ada reloc: required BIT v2 tokens (P/C/M/p/i) missing or unexpected");
+        return 0;
+    }
+
+    ada_ptr_site_t sites[256];
+    size_t site_cnt = 0;
+    for (size_t o = 0; o + 4u <= p_sz && site_cnt < 256u; o += 4u) {
+        sites[site_cnt++] = (ada_ptr_site_t){p_off + o, 0};
+    }
+    for (size_t o = 0; o + 4u <= c_sz && site_cnt < 256u; o += 4u) {
+        sites[site_cnt++] = (ada_ptr_site_t){c_off + o, 0};
+    }
+    for (size_t o = 5; o + 4u <= m_sz && site_cnt < 256u; o += 4u) {
+        sites[site_cnt++] = (ada_ptr_site_t){m_off + o, 1};
+    }
+    if (site_cnt + 3u <= 256u) {
+        sites[site_cnt++] = (ada_ptr_site_t){flcn_tok_off, 0};
+        sites[site_cnt++] = (ada_ptr_site_t){i_off + 0x60u, 0};
+        sites[site_cnt++] = (ada_ptr_site_t){i_off + 0x6Au, 0};
+    }
+
+    /* 3. Derive r_low, vfe, and r_tail dynamically from table headers */
+    uint32_t rammap     = rd_u32(raw + p_off + 0x04u);
+    uint32_t tweak      = rd_u32(raw + p_off + 0x08u);
+    uint32_t vfe_s      = rd_u32(raw + p_off + 0x20u);
+    uint32_t after_vfe  = rd_u32(raw + p_off + 0x28u);
+    uint32_t before_vfe = rd_u32(raw + p_off + 0xE8u);
+    if (rammap + 6u > view_len || raw[rammap] != 0x11u) {
+        snprintf(err, err_sz, "Ada reloc: memory clock table header mismatch at 0x%x", rammap);
+        return 0;
+    }
+    uint32_t rm_end = rammap + raw[rammap + 1u] +
+        (uint32_t)raw[rammap + 5u] * ((uint32_t)raw[rammap + 2u] + (uint32_t)raw[rammap + 4u] * (uint32_t)raw[rammap + 3u]);
+    if (rm_end != tweak || tweak >= vfe_s || before_vfe + 4u > view_len) {
+        snprintf(err, err_sz, "Ada reloc: memory clock table does not end at tweak table (0x%x vs 0x%x)", rm_end, tweak);
+        return 0;
+    }
+    uint32_t bv_end = before_vfe + raw[before_vfe + 1u] + (uint32_t)raw[before_vfe + 2u] * (uint32_t)raw[before_vfe + 3u];
+    if (bv_end != vfe_s || vfe_s + 8u > view_len || after_vfe <= vfe_s || after_vfe >= view_len) {
+        snprintf(err, err_sz, "Ada reloc: pre-VFE/VFE boundary mismatch");
+        return 0;
+    }
+    if (raw[vfe_s] != 0x30u || raw[vfe_s + 2u] != 0x19u || raw[vfe_s + 4u] != 0x19u ||
+        ((after_vfe - vfe_s - raw[vfe_s + 1u]) % 0x19u) != 0) {
+        snprintf(err, err_sz, "Ada reloc: VFE v3 header/entry alignment mismatch");
+        return 0;
+    }
+
+    size_t content_end = view_len - 1u;
+    while (content_end > (size_t)after_vfe && raw[content_end - 1u] == 0xFFu) content_end--;
+    size_t tail_pad = (view_len - 1u - content_end < 0x40u) ? (view_len - 1u - content_end) : 0x40u;
+    size_t tail_copy_end = content_end + tail_pad;
+    size_t r_low_sz  = (size_t)(vfe_s - tweak);
+    size_t vfe_sz    = (size_t)(after_vfe - vfe_s);
+    size_t r_tail_sz = tail_copy_end - (size_t)after_vfe;
+
+    /* 4. Anchor legacy zero area on BIT[M] zero tables */
+    uint32_t min_m_zero = UINT32_MAX;
+    for (size_t k = 0; k < site_cnt; ++k) {
+        if (!sites[k].is_m) continue;
+        uint32_t t = rd_u32(raw + sites[k].off);
+        if (t > 0 && t < legacy_len && raw[t] == 0 && t < min_m_zero) min_m_zero = t;
+    }
+    if (min_m_zero == UINT32_MAX) {
+        snprintf(err, err_sz, "Ada reloc: no BIT[M] zero table found in legacy ROM");
+        return 0;
+    }
+    size_t z0 = min_m_zero, z1 = min_m_zero;
+    while (z0 > 0 && raw[z0 - 1u] == 0) z0--;
+    while (z1 < legacy_len && raw[z1] == 0) z1++;
+    uint32_t max_res = min_m_zero;
+    for (size_t k = 0; k < site_cnt; ++k) {
+        if (!sites[k].is_m) continue;
+        uint32_t t = rd_u32(raw + sites[k].off);
+        if (t >= z0 && t < z1 && t > max_res) max_res = t;
+    }
+    const size_t DEST_GAP = 0x16D7u;
+    const size_t DEST_END_MARGIN = 0x80u;
+    size_t dest_low = (size_t)max_res + DEST_GAP;
+    if (dest_low + r_low_sz + DEST_END_MARGIN > z1) {
+        snprintf(err, err_sz, "Ada reloc: r_low (%zu B) does not fit legacy zero area (%zu B free)",
+                 r_low_sz, (z1 > dest_low + DEST_END_MARGIN) ? (z1 - DEST_END_MARGIN - dest_low) : 0u);
+        return 0;
+    }
+
+    /* 5. Locate dead FWSEC_DBG (app_id=0x45) slot in BIT[p] Falcon Ucode Table
+     *    (skipped unconditionally on production silicon; FWSEC_PROD 0x85 stays untouched). */
+    uint32_t falcon_ptr = rd_u32(raw + flcn_tok_off);
+    if ((size_t)falcon_ptr + 6u > view_len) {
+        snprintf(err, err_sz, "Ada reloc: BIT[p] Falcon table pointer out of range (0x%x)", falcon_ptr);
+        return 0;
+    }
+    uint8_t f_hsz = raw[falcon_ptr + 1u];
+    uint8_t f_esz = raw[falcon_ptr + 2u];
+    uint8_t f_cnt = raw[falcon_ptr + 3u];
+    if (f_hsz < 6u || f_esz < 6u || f_cnt == 0 || f_cnt > 64u ||
+        (size_t)falcon_ptr + f_hsz + (size_t)f_cnt * f_esz > view_len) {
+        snprintf(err, err_sz, "Ada reloc: invalid BIT[p] Falcon table header");
+        return 0;
+    }
+
+    int dbg_idx = -1, prod_idx = -1;
+    uint32_t dbg_start = 0, prod_start = 0;
+    uint32_t desc_ptrs[64];
+    size_t desc_cnt = 0;
+    uint32_t min_desc = UINT32_MAX, max_desc = 0;
+    for (uint8_t k = 0; k < f_cnt; ++k) {
+        size_t eo = (size_t)falcon_ptr + f_hsz + (size_t)k * f_esz;
+        uint8_t aid = raw[eo];
+        uint32_t dp = rd_u32(raw + eo + 2u);
+        if (aid != 0 && dp != 0) {
+            if (dp >= tweak && dp < content_end) {
+                snprintf(err, err_sz, "Ada reloc: Falcon app 0x%02X descriptor 0x%x lies inside moved region", aid, dp);
+                return 0;
+            }
+            desc_ptrs[desc_cnt++] = dp;
+            if (dp < min_desc) min_desc = dp;
+            if (dp > max_desc) max_desc = dp;
+        }
+        if (aid == 0x45u) { dbg_idx = (int)k; dbg_start = dp; }
+        else if (aid == 0x85u) { prod_idx = (int)k; prod_start = dp; }
+    }
+    if (dbg_idx < 0 || prod_idx < 0 || dbg_start < legacy_len || prod_start < legacy_len) {
+        snprintf(err, err_sz, "Ada reloc: missing FWSEC_DBG (0x45) or FWSEC_PROD (0x85) in BIT[p]");
+        return 0;
+    }
+
+    uint32_t dbg_end = UINT32_MAX;
+    for (size_t k = 0; k < desc_cnt; ++k) {
+        if (desc_ptrs[k] > dbg_start && desc_ptrs[k] < dbg_end) dbg_end = desc_ptrs[k];
+    }
+    if (dbg_end == UINT32_MAX || dbg_end > MAX_REG_VBIOS_SIZE || dbg_start + 0x2Cu > dbg_end) {
+        snprintf(err, err_sz, "Ada reloc: invalid FWSEC_DBG bounds [0x%x..0x%x)", dbg_start, dbg_end);
+        return 0;
+    }
+    uint32_t dbg_hdr_dw = rd_u32(raw + dbg_start);
+    uint32_t dbg_stored = rd_u32(raw + dbg_start + 4u);
+    if ((dbg_hdr_dw & 1u) == 0 || ((dbg_hdr_dw >> 8u) & 0xFFu) != 3u ||
+        (size_t)dbg_start + 0x2Cu + dbg_stored > (size_t)dbg_end) {
+        snprintf(err, err_sz, "Ada reloc: FWSEC_DBG descriptor is not a valid V3 ucode inside [0x%x..0x%x)",
+                 dbg_start, dbg_end);
+        return 0;
+    }
+    size_t dbg_avail = (size_t)(dbg_end - dbg_start);
+    if (r_tail_sz > dbg_avail) {
+        snprintf(err, err_sz, "Ada reloc: r_tail (%zu B) exceeds FWSEC_DBG capacity (%zu B)", r_tail_sz, dbg_avail);
+        return 0;
+    }
+    size_t dest_tail = (size_t)dbg_start;
+
+    /* 6. Verify VFE slide brings final NPDS image <= 512 KiB (0x80000) */
+    size_t vfe_new_end = (size_t)tweak + vfe_sz;
+    size_t last_logical = last_img->start;
+    if (vfe_new_end + 1u <= last_logical) {
+        snprintf(err, err_sz, "Ada reloc: VFE end 0x%zx precedes final NPDS start 0x%zx", vfe_new_end, last_logical);
+        return 0;
+    }
+    size_t new_end = last_logical + (((vfe_new_end + 1u - last_logical) + 511u) & ~(size_t)511u);
+    if (new_end > MAX_REG_VBIOS_SIZE) {
+        snprintf(err, err_sz, "Ada reloc: relocated chain end 0x%zx still exceeds 512 KiB", new_end);
+        return 0;
+    }
+
+    /* 7. Strict destination-window & unexplained-reference audit */
+    for (size_t k = 0; k < tok_data_cnt; ++k) {
+        size_t td = tok_data[k];
+        if ((td >= dest_low && td < dest_low + r_low_sz) || (td >= dest_tail && td < dbg_end)) {
+            snprintf(err, err_sz, "Ada reloc: BIT token data 0x%zx collides with destination window", td);
+            return 0;
+        }
+    }
+    uint32_t moved_starts[300];
+    size_t moved_start_cnt = 0;
+    moved_starts[moved_start_cnt++] = tweak;
+    moved_starts[moved_start_cnt++] = vfe_s;
+    moved_starts[moved_start_cnt++] = after_vfe;
+    moved_starts[moved_start_cnt++] = (uint32_t)content_end;
+    uint32_t ucode_hi = UINT32_MAX;
+    for (size_t k = 0; k < site_cnt; ++k) {
+        uint32_t t = rd_u32(raw + sites[k].off);
+        if (!t) continue;
+        if ((t >= dest_low && t < dest_low + r_low_sz) || (t >= dest_tail && t < dbg_end)) {
+            snprintf(err, err_sz, "Ada reloc: BIT pointer 0x%x collides with destination window", t);
+            return 0;
+        }
+        if (t > max_desc && t < ucode_hi) ucode_hi = t;
+        if (t >= tweak && t < (uint32_t)content_end && moved_start_cnt < 300u) {
+            moved_starts[moved_start_cnt++] = t;
+        }
+    }
+    if (ucode_hi == UINT32_MAX) ucode_hi = tweak;
+
+    /* Scan for any unexplained 32-bit reference to moved table starts (absolute or expansion-relative) */
+    uint8_t *site_map = (uint8_t *)calloc(view_len, 1);
+    if (!site_map) { snprintf(err, err_sz, "Out of memory"); return 0; }
+    for (size_t k = 0; k < site_cnt; ++k) {
+        if (sites[k].off < view_len) site_map[sites[k].off] = 1;
+    }
+    size_t npds1_s = imgs[1].start;
+    size_t npds1_e = imgs[1].start + imgs[1].length;
+    for (size_t pos = 0; pos + 4u <= view_len; ++pos) {
+        if (site_map[pos]) continue;
+        if (pos >= min_desc && pos < ucode_hi) continue;
+        uint32_t v = rd_u32(raw + pos);
+        if (v >= tweak && v < (uint32_t)content_end) {
+            for (size_t m = 0; m < moved_start_cnt; ++m) {
+                if (v == moved_starts[m]) {
+                    free(site_map);
+                    snprintf(err, err_sz, "Ada reloc: unexplained reference at 0x%zx -> 0x%x", pos, v);
+                    return 0;
+                }
+            }
+        }
+        uint32_t v_rel = v + (uint32_t)legacy_len;
+        if (v_rel >= tweak && v_rel < (uint32_t)content_end && !(pos >= npds1_s && pos < npds1_e)) {
+            for (size_t m = 0; m < moved_start_cnt; ++m) {
+                if (v_rel == moved_starts[m]) {
+                    free(site_map);
+                    snprintf(err, err_sz, "Ada reloc: unexplained expansion-relative ref at 0x%zx -> 0x%x", pos, v_rel);
+                    return 0;
+                }
+            }
+        }
+    }
+    free(site_map);
+
+    /* 8. Render <= 512 KiB relocated image */
+    uint8_t *out = (uint8_t *)malloc(new_end);
+    if (!out) { snprintf(err, err_sz, "Out of memory"); return 0; }
+    memcpy(out, raw, new_end);
+
+    memset(out + dbg_start, 0xFF, dbg_avail);
+    memcpy(out + dest_low, raw + tweak, r_low_sz);
+    memcpy(out + dest_tail, raw + after_vfe, r_tail_sz);
+    memcpy(out + tweak, raw + vfe_s, vfe_sz);
+    memset(out + vfe_new_end, 0xFF, new_end - vfe_new_end);
+
+    for (size_t k = 0; k < site_cnt; ++k) {
+        uint32_t old_v = rd_u32(raw + sites[k].off);
+        if (!old_v) continue;
+        uint32_t new_v = ada_reloc_addr(
+            old_v, tweak, vfe_s, vfe_s, after_vfe, after_vfe, (uint32_t)content_end,
+            (uint32_t)dest_low, (uint32_t)dest_tail);
+        if (new_v != old_v) wr_u32(out + sites[k].off, new_v);
+    }
+
+    /* Clear dead 0x45 (FWSEC_DBG) slot in relocated BIT[p] table; confirm 0x85 (FWSEC_PROD) untouched */
+    uint32_t new_falcon_ptr = rd_u32(out + flcn_tok_off);
+    size_t dbg_eo_new = (size_t)new_falcon_ptr + f_hsz + (size_t)dbg_idx * f_esz;
+    size_t prod_eo_new = (size_t)new_falcon_ptr + f_hsz + (size_t)prod_idx * f_esz;
+    if (dbg_eo_new + f_esz > new_end || prod_eo_new + f_esz > new_end ||
+        out[dbg_eo_new] != 0x45u || rd_u32(out + dbg_eo_new + 2u) != dbg_start ||
+        out[prod_eo_new] != 0x85u || rd_u32(out + prod_eo_new + 2u) != prod_start) {
+        free(out);
+        snprintf(err, err_sz, "Ada reloc: post-move BIT[p] verification failed");
+        return 0;
+    }
+    memset(out + dbg_eo_new, 0, f_esz);
+
+    /* Update final NPDS + NPDE 512-byte block length */
+    uint16_t new_blocks = (uint16_t)((new_end - last_logical) / 512u);
+    wr_u16(out + last_img->ds + 0x10u, new_blocks);
+    wr_u16(out + last_img->npde + 0x08u, new_blocks);
+
+    /* Recompute 8-bit checksums for Legacy (0..legacy_len) and final NPDS (last_logical..new_end) */
+    size_t sum_ranges[2][2] = { {0, legacy_len}, {last_logical, new_end} };
+    for (int r = 0; r < 2; ++r) {
+        size_t s0 = sum_ranges[r][0], s1 = sum_ranges[r][1];
+        out[s1 - 1u] = 0;
+        uint32_t acc = 0;
+        for (size_t k = s0; k < s1 - 1u; ++k) acc += out[k];
+        out[s1 - 1u] = (uint8_t)((0u - acc) & 0xFFu);
+    }
+
+    /* 9. Final self-verification: checksums, unique BIT, no accidental 512B-aligned 55AA/VN headers */
+    for (size_t i = 0; i < img_cnt; ++i) {
+        size_t is0 = imgs[i].start;
+        size_t is1 = (i + 1u == img_cnt) ? new_end : (imgs[i].start + imgs[i].length);
+        uint32_t acc = 0;
+        for (size_t k = is0; k < is1; ++k) acc += out[k];
+        if ((acc & 0xFFu) != 0) {
+            free(out);
+            snprintf(err, err_sz, "Ada reloc: image %zu checksum non-zero (0x%02X)", i, acc & 0xFFu);
+            return 0;
+        }
+    }
+    int bit_hits = 0;
+    for (size_t k = 0; k + 6u <= new_end; ++k) {
+        if (memcmp(out + k, bit_sig, 6) == 0) bit_hits++;
+    }
+    if (bit_hits != 1) {
+        free(out);
+        snprintf(err, err_sz, "Ada reloc: expected unique BIT signature, found %d", bit_hits);
+        return 0;
+    }
+    for (size_t o = 0x200u; o < new_end; o += 0x200u) {
+        int is_start = 0;
+        for (size_t i = 0; i < img_cnt; ++i) {
+            if (imgs[i].start == o) { is_start = 1; break; }
+        }
+        if (is_start) continue;
+        uint16_t s = rd_u16(out + o);
+        if (s != 0xAA55u && s != 0x4E56u) continue;
+        int preexisting_ok = (rd_u16(raw + o) == s &&
+                              (s == 0xAA55u || o < legacy_len) &&
+                              !ada_has_rom_hdr(raw, view_len, o, s) &&
+                              !ada_has_rom_hdr(out, new_end, o, s));
+        if (!preexisting_ok) {
+            free(out);
+            snprintf(err, err_sz, "Ada reloc: unexpected ROM signature 0x%04X at 0x%zx", s, o);
+            return 0;
+        }
+    }
+
+    *out_buf = out;
+    *out_len = new_end;
+    return 1;
+}
+
 static int patch_and_relocate_vbios(
     const uint8_t *src, size_t src_len,
     int prefer_live_tgp,
@@ -797,19 +1267,37 @@ static int patch_and_relocate_vbios(
     size_t tail_start   = after_legacy + out_info->efi_gap;
     size_t tail_len     = eff_len - tail_start;
     size_t final_len    = out_info->legacy_len + tail_len;
-    size_t max_sz = is_ada_mobile_did(out_info->pci_device) ? MAX_REG_VBIOS_SIZE_ADA : MAX_REG_VBIOS_SIZE;
-    if (final_len > max_sz) {
-        free(work);
-        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds %u KiB (%zu) limit",
-                 final_len, (unsigned)(max_sz / 1024u), max_sz);
-        return 0;
-    }
 
     uint8_t *rel = (uint8_t *)malloc(final_len);
     if (!rel) { free(work); snprintf(err, err_sz, "Out of memory"); return 0; }
     memcpy(rel, work + out_info->legacy_base, out_info->legacy_len);
     memcpy(rel + out_info->legacy_len, work + tail_start, tail_len);
     free(work);
+
+    /* 6. Universal <= 512 KiB Ada Mobile relocation:
+     *    On AD10x laptops, the logical image (~562-565 KiB) exceeds nvlddmkm/GSP's hard
+     *    512 KiB (0x80000) registry cap. Relocate r_low -> legacy zero area, slide VFE
+     *    down below 0x80000, and relocate r_tail -> dead FWSEC_DBG (app_id=0x45) slot
+     *    (skipped unconditionally on production silicon; FWSEC_PROD 0x85 stays untouched). */
+    if (final_len > MAX_REG_VBIOS_SIZE && is_ada_mobile_did(out_info->pci_device)) {
+        uint8_t *ada_buf = NULL;
+        size_t ada_len = 0;
+        if (!relocate_ada_mobile_to_512k(rel, final_len, out_info, &ada_buf, &ada_len, err, err_sz)) {
+            free(rel);
+            return 0;
+        }
+        free(rel);
+        *out_buf = ada_buf;
+        *out_len = ada_len;
+        return 1;
+    }
+
+    if (final_len > MAX_REG_VBIOS_SIZE) {
+        free(rel);
+        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds 512 KiB (%u) limit",
+                 final_len, MAX_REG_VBIOS_SIZE);
+        return 0;
+    }
 
     *out_buf = rel;
     *out_len = final_len;
@@ -944,11 +1432,12 @@ static int xml_escape_w(const wchar_t *src, wchar_t *dst, size_t dst_cch) {
     return 1;
 }
 
-static int register_scheduled_task_xml(
+static int register_scheduled_task_xml_ex(
     const wchar_t *task_name,
     const wchar_t *exe_path,
     const wchar_t *args,
     const SYSTEMTIME *once_st,
+    const wchar_t *boot_delay_iso,
     char *err_out,
     size_t err_out_sz
 ) {
@@ -969,6 +1458,10 @@ static int register_scheduled_task_xml(
             L"<TimeTrigger><StartBoundary>%04u-%02u-%02uT%02u:%02u:%02u</StartBoundary><Enabled>true</Enabled></TimeTrigger>",
             once_st->wYear, once_st->wMonth, once_st->wDay,
             once_st->wHour, once_st->wMinute, once_st->wSecond);
+    } else if (boot_delay_iso && boot_delay_iso[0]) {
+        tn = _snwprintf(trigger_xml, 256,
+            L"<BootTrigger><Delay>%s</Delay><Enabled>true</Enabled></BootTrigger>",
+            boot_delay_iso);
     } else {
         tn = _snwprintf(trigger_xml, 256, L"<BootTrigger><Enabled>true</Enabled></BootTrigger>");
     }
@@ -1058,6 +1551,17 @@ static int register_scheduled_task_xml(
     return 1;
 }
 
+static int register_scheduled_task_xml(
+    const wchar_t *task_name,
+    const wchar_t *exe_path,
+    const wchar_t *args,
+    const SYSTEMTIME *once_st,
+    char *err_out,
+    size_t err_out_sz
+) {
+    return register_scheduled_task_xml_ex(task_name, exe_path, args, once_st, NULL, err_out, err_out_sz);
+}
+
 static int create_rollback_tasks(const wchar_t *exe_path, char *err_out, size_t err_out_sz) {
     /* 1. Boot rollback task (LocalSystem SID @ONSTART) */
     if (!register_scheduled_task_xml(TASK_ROLLBACK_BOOT, exe_path, L"rollback --auto", NULL, err_out, err_out_sz)) {
@@ -1082,6 +1586,14 @@ static int create_rollback_tasks(const wchar_t *exe_path, char *err_out, size_t 
         return 0;
     }
     return 1;
+}
+
+static int create_reboot_rollback_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz) {
+    /* For 616.x+/621.x drivers where a full Windows restart is required to load 'vbios':
+     * arm ONLY the boot rollback task with a 3-minute post-boot delay (PT3M).
+     * User verifies & runs 'confirm' within 3 minutes of login; otherwise auto-rolls back. */
+    delete_scheduled_task_quiet(TASK_ROLLBACK_TIMER);
+    return register_scheduled_task_xml_ex(TASK_ROLLBACK_BOOT, exe_path, L"rollback --auto", NULL, L"PT3M", err_out, err_out_sz);
 }
 
 static void clear_rollback_tasks(void) {
@@ -1288,7 +1800,7 @@ static int cmd_diagnose(int report_mode) {
     }
 
     printf("=================================================================\n");
-    printf(" NVIDIA RTX Mobile 210 MHz Diagnostic v2.2-ada-exp (Read-Only)\n");
+    printf(" NVIDIA RTX Mobile 210 MHz Diagnostic v2.3-ada-exp (Read-Only)\n");
     printf("=================================================================\n");
     printf("System Manufacturer : %s\n", ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)");
     printf("System Product      : %s\n", ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)");
@@ -1537,7 +2049,46 @@ static int cmd_rollback(int is_auto) {
     return 0;
 }
 
-static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
+static int cmd_confirm(void) {
+    if (!is_running_as_admin()) {
+        fprintf(stderr, "ERROR: Administrator rights required for confirm.\n");
+        return 1;
+    }
+    live_gpu_ctx_t ctx;
+    gather_live_context(&ctx);
+    if (!ctx.nvapi_ok) {
+        fprintf(stderr, "ERROR: No NVIDIA GPU detected via nvapi64.dll.\n");
+        free_live_context(&ctx);
+        return 1;
+    }
+    if (!ctx.reg_vbios_exists) {
+        fprintf(stderr, "ERROR: No registry 'vbios' override is present (already rolled back or not applied).\n");
+        free_live_context(&ctx);
+        return 1;
+    }
+    int sha_match = (strcmp(ctx.live_vbios_sha256, ctx.reg_vbios_sha256) == 0);
+    int topo_patched = (ctx.vbios_parsed && ctx.analysis.already_patched != 0);
+    if (!sha_match && !topo_patched) {
+        fprintf(stderr,
+                "ERROR: Live GPU VBIOS is still stock (live SHA-256=%s, registry SHA-256=%s).\n"
+                "       If you have not restarted Windows yet (not Fast Startup Shut Down), restart now.\n"
+                "       If you ALREADY restarted Windows and it still did not load, run 'rollback' to clean up.\n",
+                ctx.live_vbios_sha256, ctx.reg_vbios_sha256);
+        free_live_context(&ctx);
+        return 1;
+    }
+    clear_rollback_tasks();
+    printf("SUCCESS: Live VBIOS override confirmed (%s, power=%.2f W, clk=%u MHz, reasons=0x%llx).\n",
+           sha_match ? "SHA-256 MATCH" : "patched topology active",
+           ctx.nvml_ok ? (ctx.power_mw / 1000.0) : -1.0,
+           ctx.nvml_ok ? ctx.gfx_mhz : 0,
+           (unsigned long long)ctx.event_reasons);
+    printf("         Auto-rollback scheduled tasks have been disarmed.\n");
+    free_live_context(&ctx);
+    return 0;
+}
+
+static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -1573,15 +2124,15 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int fo
         if (!allow_ada) {
             fprintf(stderr,
                     "ERROR: Experimental Ada Mobile GPU detected (%s, %04X:%04X).\n"
-                    "       RTX 40-series relocated VBIOS images (~562 KiB) exceed the classic 512 KiB cap\n"
-                    "       and await live hardware confirmation of the 1 MiB registry override ceiling.\n"
-                    "       Pass --allow-experimental-ada (or confirm interactive Option 2) with 60s rollback.\n",
+                    "       RTX 40-series Mobile uses experimental <= 512 KiB table relocation into the\n"
+                    "       unused FWSEC_DBG (0x45) slot (FWSEC_PROD 0x85 stays untouched).\n"
+                    "       Pass --allow-experimental-ada (or confirm interactive Option 2) with auto-rollback.\n",
                     ctx.gpu_name, ctx.pci_vid, ctx.pci_did);
             free_live_context(&ctx);
             return 1;
         }
-        printf("[WARN] EXPERIMENTAL Ada Mobile opt-in enabled (%s, %04X:%04X, 1 MiB registry cap).\n"
-               "       60s dead-man auto-rollback armed.\n",
+        printf("[WARN] EXPERIMENTAL Ada Mobile opt-in enabled (%s, %04X:%04X, <= 512 KiB FWSEC_DBG relocation).\n"
+               "       Auto-rollback armed.\n",
                ctx.gpu_name, ctx.pci_vid, ctx.pci_did);
     }
     if (!ctx.is_dell_platform) {
@@ -1596,8 +2147,9 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int fo
             free_live_context(&ctx);
             return 1;
         }
-        printf("[WARN] Non-Dell Ampere Mobile opt-in enabled (%s %s, Subsys %04X:%04X).\n"
-               "       Proceeding with strict VBIOS topology checks and 60s auto-rollback.\n",
+        printf("[WARN] Non-Dell %s opt-in enabled (%s %s, Subsys %04X:%04X).\n"
+               "       Proceeding with strict VBIOS topology checks and auto-rollback.\n",
+               ctx.is_ada_mobile ? "Ada Mobile" : ctx.is_turing_mobile ? "Turing Mobile" : "Ampere Mobile",
                ctx.smbios.sys_manufacturer[0] ? ctx.smbios.sys_manufacturer : "(unknown)",
                ctx.smbios.sys_product[0] ? ctx.smbios.sys_product : "(unknown)",
                ctx.subsys_vid, ctx.subsys_did);
@@ -1651,14 +2203,26 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int fo
            used_live_tgp ? "v2 Live NVVDD TGP (real-time GPU wattage + native TGP protection)"
                          : "v1 Static-6W Fallback (constant rail; requires Afterburner voltage cap)");
 
-    printf("Registering dead-man + boot rollback tasks...\n");
+    int drv_major = ctx.driver_ver[0] ? atoi(ctx.driver_ver) : 0;
     char task_err[1024] = {0};
-    if (!create_rollback_tasks(exe_path, task_err, sizeof(task_err))) {
-        fprintf(stderr, "ERROR: Failed to register Windows scheduled rollback tasks (%s); aborting before registry write.\n",
-                task_err[0] ? task_err : "unknown error");
-        free(patched);
-        free_live_context(&ctx);
-        return 1;
+    if (reboot_apply) {
+        printf("Registering 3-minute post-boot dead-man rollback task (reboot-apply mode)...\n");
+        if (!create_reboot_rollback_task(exe_path, task_err, sizeof(task_err))) {
+            fprintf(stderr, "ERROR: Failed to register Windows boot rollback task (%s); aborting before registry write.\n",
+                    task_err[0] ? task_err : "unknown error");
+            free(patched);
+            free_live_context(&ctx);
+            return 1;
+        }
+    } else {
+        printf("Registering dead-man + boot rollback tasks...\n");
+        if (!create_rollback_tasks(exe_path, task_err, sizeof(task_err))) {
+            fprintf(stderr, "ERROR: Failed to register Windows scheduled rollback tasks (%s); aborting before registry write.\n",
+                    task_err[0] ? task_err : "unknown error");
+            free(patched);
+            free_live_context(&ctx);
+            return 1;
+        }
     }
 
     HKEY sk = NULL;
@@ -1687,6 +2251,24 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int fo
         free_live_context(&ctx);
         cmd_rollback(1);
         return 1;
+    }
+
+    if (reboot_apply) {
+        free(patched);
+        free_live_context(&ctx);
+        printf("\n=================================================================\n");
+        printf(" REBOOT-APPLY STAGED (3-minute post-boot auto-rollback armed!)\n");
+        printf("=================================================================\n");
+        printf(" 1. Perform a full Windows RESTART now (Start -> Restart).\n");
+        printf("    Do NOT use Shut Down if Windows Fast Startup is enabled.\n");
+        printf(" 2. After login, you have 3 MINUTES to check telemetry:\n");
+        printf("      dell-nv-210mhz-fix.exe diagnose\n");
+        printf(" 3. If it works, run as Administrator to make it permanent:\n");
+        printf("      dell-nv-210mhz-fix.exe confirm\n");
+        printf(" 4. If the display is blank or unusable, wait 3 minutes and\n");
+        printf("    Windows will automatically delete 'vbios' and restore stock.\n");
+        printf("=================================================================\n");
+        return 0;
     }
 
     char pnplog[2048];
@@ -1721,7 +2303,14 @@ static int cmd_apply(int allow_non_dell, int allow_turing, int allow_ada, int fo
     free_live_context(&post);
 
     if (!verified) {
-        fprintf(stderr, "ERROR: Driver did not load the override VBIOS. Rolling back.\n");
+        fprintf(stderr, "ERROR: Driver did not load the override VBIOS after PnP GPU restart. Rolling back.\n");
+        if (drv_major >= 616) {
+            fprintf(stderr,
+                    "\n[NOTE] NVIDIA %d.x drivers cache VBIOS in default mode until a full Windows restart.\n"
+                    "       Re-run 'apply' with --reboot-apply to stage the <= 512 KiB override across a\n"
+                    "       Windows restart (with automatic 3-minute post-boot rollback protection).\n\n",
+                    drv_major);
+        }
         cmd_rollback(1);
         return 1;
     }
@@ -1840,12 +2429,13 @@ static int parse_weight_pct_w(const wchar_t *s, int *out_pct) {
 }
 
 static void print_usage(void) {
-    printf("dell-nv-210mhz-fix.exe — NVIDIA RTX Mobile 210 MHz Workaround (v2.2-ada-exp)\n\n");
+    printf("dell-nv-210mhz-fix.exe — NVIDIA RTX Mobile 210 MHz Workaround (v2.3-ada-exp)\n\n");
     printf("Usage:\n");
     printf("  dell-nv-210mhz-fix.exe                       Interactive menu\n");
     printf("  dell-nv-210mhz-fix.exe diagnose [--report]   Read-only check (--report prints anonymized Markdown)\n");
     printf("  dell-nv-210mhz-fix.exe check-reapply         Exit 0 if override active, 2 if absent/wiped by driver update\n");
-    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--allow-turing] [--allow-experimental-ada] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
+    printf("  dell-nv-210mhz-fix.exe apply [--allow-non-dell] [--allow-turing] [--allow-experimental-ada] [--reboot-apply] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
+    printf("  dell-nv-210mhz-fix.exe confirm               Confirm reboot-applied override & disarm auto-rollback (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  dell-nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
@@ -1864,12 +2454,14 @@ int wmain(int argc, wchar_t **argv) {
             return cmd_diagnose(rep);
         }
         if (_wcsicmp(argv[1], L"check-reapply") == 0) return cmd_check_reapply();
+        if (_wcsicmp(argv[1], L"confirm") == 0) return cmd_confirm();
         if (_wcsicmp(argv[1], L"apply") == 0) {
-            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0, reboot_apply = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
             for (int i = 2; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--allow-non-dell") == 0) allow_non_dell = 1;
                 else if (_wcsicmp(argv[i], L"--allow-turing") == 0) allow_turing = 1;
                 else if (_wcsicmp(argv[i], L"--allow-experimental-ada") == 0) allow_ada = 1;
+                else if (_wcsicmp(argv[i], L"--reboot-apply") == 0) reboot_apply = 1;
                 else if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
                 else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
                     if (!parse_weight_pct_w(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
@@ -1877,7 +2469,7 @@ int wmain(int argc, wchar_t **argv) {
                     if (!parse_weight_pct_w(argv[++i], &nvvdd_pct)) { fprintf(stderr, "ERROR: --nvvdd-weight must be 50..250.\n"); return 1; }
                 } else { print_usage(); return 1; }
             }
-            return cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, msvdd_pct, nvvdd_pct);
+            return cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -1906,14 +2498,15 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     for (;;) {
-        printf("\n=== NVIDIA RTX Mobile 210 MHz Fix v2.2-ada-exp (%s) ===\n",
+        printf("\n=== NVIDIA RTX Mobile 210 MHz Fix v2.3-ada-exp (%s) ===\n",
                is_running_as_admin() ? "Administrator" : "Standard User");
         printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
-        printf("2. Apply 210 MHz Fix (v2.2-ada-exp Live Telemetry + Auto-Fallback, 60s Rollback)\n");
+        printf("2. Apply 210 MHz Fix (v2.3-ada-exp <=512 KiB Live Telemetry + Auto-Rollback)\n");
         printf("3. Disable Fix & Restore Stock VBIOS\n");
         printf("4. Enable 87 C Thermal Watchdog\n");
         printf("5. Disable Thermal Watchdog\n");
         printf("6. Apply v1 Static 6W Fallback (if NVVDD sensor faulty)\n");
+        printf("7. Confirm Reboot-Applied Fix (Disarm 3-Minute Boot Auto-Rollback)\n");
         printf("Q. Quit\n");
         printf("Choice: ");
         fflush(stdout);
@@ -1928,7 +2521,8 @@ int wmain(int argc, wchar_t **argv) {
             int force_static_6w = (c == '6');
             live_gpu_ctx_t pre;
             gather_live_context(&pre);
-            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0;
+            int allow_non_dell = 0, allow_turing = 0, allow_ada = 0, reboot_apply = 0;
+            int drv_major = pre.driver_ver[0] ? atoi(pre.driver_ver) : 0;
             if (!pre.is_dell_platform || pre.is_turing_mobile || pre.is_ada_mobile) {
                 if (!pre.nvapi_ok || !pre.is_supported_mobile || !pre.vbios_parsed || pre.analysis.already_patched) {
                     printf("\n[ERROR] Cannot apply on this system (%s).\n",
@@ -1941,7 +2535,7 @@ int wmain(int argc, wchar_t **argv) {
                 }
                 printf("\n[WARN] %s %s detected (%s %s, %04X:%04X, Subsys %04X:%04X).\n"
                        "       VBIOS power topology matches%s. Continue with opt-in override\n"
-                       "       (60s auto-rollback armed)? [y/N]: ",
+                       "       (auto-rollback armed)? [y/N]: ",
                        pre.is_dell_platform ? "Dell" : "Non-Dell",
                        pre.is_ada_mobile ? "EXPERIMENTAL Ada Mobile" :
                        pre.is_turing_mobile ? "Turing Mobile" : "Ampere Mobile",
@@ -1949,7 +2543,7 @@ int wmain(int argc, wchar_t **argv) {
                        pre.smbios.sys_product[0] ? pre.smbios.sys_product : "(unknown)",
                        pre.pci_vid, pre.pci_did,
                        pre.subsys_vid, pre.subsys_did,
-                       pre.is_ada_mobile ? " (EXPERIMENTAL 1 MiB Ada registry cap — awaiting live confirm)" : "");
+                       pre.is_ada_mobile ? " (EXPERIMENTAL <= 512 KiB FWSEC_DBG relocation)" : "");
                 fflush(stdout);
                 char ans[32] = {0};
                 if (!fgets(ans, sizeof(ans), stdin) || toupper((unsigned char)ans[0]) != 'Y') {
@@ -1961,32 +2555,45 @@ int wmain(int argc, wchar_t **argv) {
                 if (pre.is_turing_mobile) allow_turing = 1;
                 if (pre.is_ada_mobile) allow_ada = 1;
             }
+            if (drv_major >= 616) {
+                printf("\n[INFO] Driver %s (>= 616.x) detected — default mode requires a full Windows restart.\n"
+                       "       Use Reboot-Apply mode (3-minute post-boot auto-rollback)? [Y/n]: ",
+                       pre.driver_ver);
+                fflush(stdout);
+                char rans[32] = {0};
+                if (!fgets(rans, sizeof(rans), stdin) || toupper((unsigned char)rans[0]) != 'N') {
+                    reboot_apply = 1;
+                }
+            }
             free_live_context(&pre);
             if (!is_running_as_admin()) {
                 printf("Requesting Administrator elevation...\n");
-                wchar_t elev_args[192] = L"apply";
-                if (allow_non_dell) wcscat_s(elev_args, 192, L" --allow-non-dell");
-                if (allow_turing) wcscat_s(elev_args, 192, L" --allow-turing");
-                if (allow_ada) wcscat_s(elev_args, 192, L" --allow-experimental-ada");
-                if (force_static_6w) wcscat_s(elev_args, 192, L" --static-6w");
+                wchar_t elev_args[256] = L"apply";
+                if (allow_non_dell) wcscat_s(elev_args, 256, L" --allow-non-dell");
+                if (allow_turing) wcscat_s(elev_args, 256, L" --allow-turing");
+                if (allow_ada) wcscat_s(elev_args, 256, L" --allow-experimental-ada");
+                if (reboot_apply) wcscat_s(elev_args, 256, L" --reboot-apply");
+                if (force_static_6w) wcscat_s(elev_args, 256, L" --static-6w");
                 if (!relaunch_as_admin(elev_args)) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
-                cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, 125, 150);
+                cmd_apply(allow_non_dell, allow_turing, allow_ada, force_static_6w, 125, 150, reboot_apply);
             }
-        } else if (c == '3' || c == '4' || c == '5') {
+        } else if (c == '3' || c == '4' || c == '5' || c == '7') {
             if (!is_running_as_admin()) {
                 printf("Requesting Administrator elevation...\n");
                 const wchar_t *arg = (c == '3') ? L"rollback" :
-                                     (c == '4') ? L"enable-guard" : L"disable-guard";
+                                     (c == '4') ? L"enable-guard" :
+                                     (c == '5') ? L"disable-guard" : L"confirm";
                 if (!relaunch_as_admin(arg)) {
                     printf("Elevation declined or failed.\n");
                 }
             } else {
                 if (c == '3') cmd_rollback(0);
                 else if (c == '4') cmd_toggle_guard(1);
-                else cmd_toggle_guard(0);
+                else if (c == '5') cmd_toggle_guard(0);
+                else cmd_confirm();
             }
         }
     }

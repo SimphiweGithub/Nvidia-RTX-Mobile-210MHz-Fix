@@ -1,9 +1,13 @@
 # [EXPERIMENTAL BRANCH: `experimental/rtx-40-ada`] NVIDIA RTX Mobile `210 MHz` (`752 W`) Fix
 
 > [!WARNING]
-> **Experimental RTX 40-Series (`AD10x` Mobile) Branch:** Relocated RTX 4050/4060/4070/4080/4090 Mobile VBIOS images (`~575 KiB`) exceed the classic `512 KiB` (`524,288 B`) registry ceiling used on Turing/Ampere and await live hardware confirmation that Ada drivers accept a `1 MiB` (`REG_BINARY vbios`) override.
-> - **Offline verification (`build-offline`):** Passed `6/6` across ASUS, MSI, and Clevo RTX `4050 / 4060 / 4070 / 4080 / 4090 Mobile` VBIOS images (`v2.1 Full Live Telemetry + GPU Chip + PWR_SRC`).
-> - **How to test safely:** Run `dell-nv-210mhz-fix.exe diagnose --report` first, then `dell-nv-210mhz-fix.exe apply --allow-experimental-ada` (plus `--allow-non-dell` if non-Dell) with **60-second dead-man rollback** armed. Report results in a GitHub Issue!
+> **Experimental RTX 40-Series (`AD10x` Mobile) Branch (`v2.3-ada-exp`):** Live testing on an RTX 4050 Laptop GPU (`10DE:28A1`, Driver `621.47`) confirmed that `nvlddmkm` still enforces a hard **`512 KiB` (`524,288 B`)** ceiling on `REG_BINARY vbios` overrides for Ada (`AD10x`). `v2.3-ada-exp` now implements a **universal `<= 512 KiB` Ada Mobile relocator** (`r_low` -> legacy zero area, `VFE` slides below `0x80000`, `r_tail` -> dead debug-silicon `FWSEC_DBG` `0x45` slot — skipped unconditionally on production-fused GPUs in NVIDIA's `kern_vbios.c`, while leaving `FWSEC_PROD` `0x85` 100% untouched) plus **`--reboot-apply` + `confirm`** for `616.x+ / 621.x` drivers.
+> - **Offline verification (`build-offline`):** Passed `18/18` (`6` SPI bank0 + `6` simulated live NVAPI + `6` `--static-6w`) across ASUS, MSI, and Clevo RTX `4050 / 4060 / 4070 / 4080 / 4090 Mobile` VBIOS images (`518,656 B`–`519,680 B`, **`4.6–5.6 KiB` under `512 KiB`**) with `v2.1 Full Live Telemetry + GPU Chip + PWR_SRC`, zero unexplained references, zero checksum errors, and untouched `FWSEC_PROD` (`0x85`).
+> - **How to test safely (Driver `>= 616.x` / `621.x`):**
+>   1. Run `dell-nv-210mhz-fix.exe diagnose --report` first.
+>   2. Run as Admin: `dell-nv-210mhz-fix.exe apply --allow-experimental-ada --reboot-apply` (add `--allow-non-dell` if non-Dell). This stages the `<= 512 KiB` override and arms a **3-minute post-boot auto-rollback task**.
+>   3. Perform a full **Windows Restart** (`Start -> Restart`; do not use Fast Startup Shut Down).
+>   4. Within **3 minutes** of login, check `dell-nv-210mhz-fix.exe diagnose` and run `dell-nv-210mhz-fix.exe confirm` (Admin) to disarm auto-rollback. If the display is unusable, wait 3 minutes and Windows automatically deletes `vbios` and restores stock.
 > - **Looking for stable Turing (`RTX 20` / `GTX 1660 Ti`) & Ampere (`RTX 30`)?** Switch back to [`main` / Latest Release (`v2.2.0`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest).
 
 # NVIDIA RTX Mobile `210 MHz` (`752 W` Power Telemetry) Fix & Investigation
