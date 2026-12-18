@@ -1,6 +1,6 @@
 # NVIDIA RTX / GTX Mobile `210 MHz` Fix
 
-[![Release v3.0.0](https://img.shields.io/github/v/release/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix?label=Download%20Release)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)
+[![Release v3.1.0](https://img.shields.io/github/v/release/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix?label=Download%20Release)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#quick-start)
 [![Platform: Linux x86_64](https://img.shields.io/badge/Platform-Linux%20x86__64-FCC624.svg)](#linux-support-x86_64)
@@ -8,7 +8,7 @@
 
 Fix for NVIDIA laptop GPUs stuck at **`210 MHz`** / **`300 MHz`** with impossible frozen wattage (**`752.7 W`**, **`624 W`**, **`~590 W`**, **`169 W`**, or `> 250 W` at idle) and **`SW Power Cap` / `PerfCap Reason: Pwr`** on modern drivers — restoring **live power telemetry, native TGP throttling, and full boost clocks** without flashing your GPU chip.
 
-> **[Download Standalone Toolkit (`v3.0.0` `.zip`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no `git clone` required.
+> **[Download Standalone Toolkit (`v3.1.0` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no `git clone` required.
 >
 > - **New in `v3.0.0`:** Universal rewrite (`nv-210mhz-toolkit/` + `nv-210mhz-fix.exe`) — **zero OEM or architecture opt-in flags needed** across GTX 16 / RTX 20 / RTX 30 / RTX 40 Mobile, **Power Sensors Table (`0x20`) validation**, **in-memory dry-run preflight inside `diagnose`**, **`diagnose --dump-vbios`**, **`reapply`** after driver updates, auto-generated **`EMERGENCY-UNDO.cmd`**, TGP-scaled health check, per-image `PCIR`/`NPDS` checksum repair, and **GTX 1650 / 1650 Ti Mobile (`TU117`)** support.
 > - **Linux (`x86_64`, native C11 port):** See **[Linux Support](#linux-support-x86_64)** and **[Linux Guide](docs/linux.md)** — read-only NVML diagnosis, verified `build-offline` payloads, reversible in-memory `apply` / `rollback` via [`nvidia-linux-vbios-vix-loader`](https://github.com/Panchovix/nvidia-linux-vbios-vix-loader) (`nvbios`, live-verified up to `130 W` on RTX 3060 Laptop with Secure Boot & SELinux enabled), and offline Afterburner profile tooling.
@@ -43,7 +43,7 @@ Run **`nv-210mhz-fix.exe diagnose`** (100% read-only, no Admin rights needed) to
 
 ## Quick Start (4 Steps)
 
-1. **[Download `nv-210mhz-toolkit-v3.0.0-win64.zip`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** and extract it anywhere.
+1. **[Download `nv-210mhz-toolkit-v3.1.0-win64.zip`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** and extract it anywhere.
 2. Plug in your **AC power adapter** and run **`nv-210mhz-fix.exe`**.
 3. Press **`1`** (**Diagnose + Dry-Run Preflight**) to verify your GPU passes cleanly, then press **`2`** (**Apply**) to install the reversible registry override *(works on any supported OEM laptop with zero flags; arms a **60-second dead-man rollback** + boot rollback + `backups\EMERGENCY-UNDO.cmd`; on NVIDIA **`616.x+` drivers**, choose **Reboot-Apply**, perform a full Windows Restart, then press **`5`** / `confirm` within 3 minutes)*.
 4. *(Recommended)* Press **`9`** (or run **`ab-clean-curve.exe`**) for a cool **`850 mV` / `800 mV`** MSI Afterburner curve, and press **`6`** in `nv-210mhz-fix.exe` to enable the **87 °C thermal watchdog**.
@@ -106,6 +106,7 @@ Full step-by-step guides: [Toolkit README](nv-210mhz-toolkit/README.md) • [Gui
 | :--- | :--- | :--- | :--- |
 | **Avell STORM BS** *(Tongfang, live)* | RTX 4050 (`AD107`, `10DE:28A1`, Subsys `1D05:1243`) | `621.47` | `~590 W / 210 MHz` → **`2,370 MHz / 8,001 MHz`** (`8.66–14.12 W` live idle, `800 mV` curve, `--reboot-apply`) |
 | **Dell G15 5510** *(live)* | RTX 3060 (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
+| **Eluktronics MAX-17 (2022)** *(Tongfang, live)* | RTX 3070 Ti (`GA104`, 150 W) | `621.47` | `752.07 W / 210 MHz` → **`22.93 W` idle / `107.78 W` in-game** (*Dragon's Dogma 2* `15–27` → **`69–115 FPS`**, `--reboot-apply`, [Issue #8](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/8)) |
 | **Hansung TFG5577XG** *(live)* | RTX 3070 (`GA104`, `10DE:249D`, Subsys `1D05:1113`) | `621.24` | [`624 W / 210 MHz`](evidence/screenshots/community/hansung-tfg5577xg-rtx3070/01-diagnose-before-624w.png) → [**`1,710 MHz @ 850 mV`**](evidence/screenshots/community/hansung-tfg5577xg-rtx3070/02-gpuz-after-1710mhz-850mv.png) (`70.7 °C` GPU) |
 | **Monster Tulpar T7 V21.8** *(Tongfang, live)* | RTX 3070 (`GA104`, `10DE:249D`, Subsys `1D05:1147`) | `621.47` | `752.67 W / 210 MHz` → **`1,620 MHz @ 800 mV`** (`7–17 W` idle, `36–55 W` in-game, `68 °C` GPU, `--reboot-apply`, [Issue #6](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/6)) |
 | **MSI GE76 Raider 11UE** *(live)* | RTX 3060 (`GA106`, `10DE:2520`, Subsys `1462:1305`) | `621.47` | `752.67 W / 210 MHz` → **`1,702 MHz`** (`20.73 W` live idle, `--reboot-apply`) |

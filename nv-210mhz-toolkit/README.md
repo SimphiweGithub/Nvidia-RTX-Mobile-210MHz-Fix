@@ -1,6 +1,6 @@
-# NVIDIA Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit (`v3.0.0`)
+# NVIDIA Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit (`v3.1.0`)
 
-> **[Download Latest Release (`v3.0.0` `.zip` + `SHA256SUMS.txt`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** • Sibling fix: **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)**
+> **[Download Latest Release (`v3.1.0` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** • Sibling fix: **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)**
 
 Standalone Windows executables and modular C11 source tools (`src/core/` + `src/win32/`) for **NVIDIA laptop GPUs** (Dell, Alienware, ASUS, MSI, HP, Lenovo, Tongfang/Avell/Monster, Clevo, etc.) stuck at **`210 MHz` / `300 MHz` (`SW Power Cap: Active`)** on modern NVIDIA drivers due to frozen implausible board-power telemetry (e.g., `~752.67 W`, `624 W`, `~590 W`, or `~169 W` at idle).
 
@@ -26,6 +26,7 @@ Standalone Windows executables and modular C11 source tools (`src/core/` + `src/
 | :--- | :--- | :--- | :--- |
 | **Avell STORM BS** *(Tongfang)* | RTX 4050 Laptop (`AD107`, `10DE:28A1`, Subsys `1D05:1243`) | `621.47` | `~590 W / 210 MHz` → **`2,370 MHz / 8,001 MHz`** (`8.66–14.12 W` live idle, `800 mV` curve, `--reboot-apply`) |
 | **Dell G15 5510** | RTX 3060 Laptop (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
+| **Eluktronics MAX-17 (2022)** *(Tongfang)* | RTX 3070 Ti Laptop (`GA104`, 150 W) | `621.47` | `752.07 W / 210 MHz` → **`22.93 W` idle / `107.78 W` in-game** (*Dragon's Dogma 2* `15–27` → **`69–115 FPS`**, `--reboot-apply`) |
 | **Hansung TFG5577XG** | RTX 3070 Laptop (`GA104`, `10DE:249D`, Subsys `1D05:1113`) | `621.24` | `624 W / 210 MHz` → **`1,710 MHz @ 850 mV`** (`95%` load, `70.7 °C` GPU / `77.1 °C` hotspot) |
 | **Monster Tulpar T7 V21.8** *(Tongfang)* | RTX 3070 Laptop (`GA104`, `10DE:249D`, Subsys `1D05:1147`) | `621.47` | `752.67 W / 210 MHz` → **`1,620 MHz @ 800 mV`** (`7–17 W` idle, `36–55 W` in-game, `68 °C` GPU, `--reboot-apply`) |
 | **MSI GE76 Raider 11UE** | RTX 3060 Laptop (`GA106`, `10DE:2520`, Subsys `1462:1305`) | `621.47` | `752.67 W / 210 MHz` → **`1,702 MHz`** (`20.73 W` live idle, `--reboot-apply`) |

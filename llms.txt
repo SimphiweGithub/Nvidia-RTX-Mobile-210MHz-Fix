@@ -1,4 +1,4 @@
-# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.0.0)
+# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.1.0)
 
 > Open-source (GPL-3.0) standalone Windows toolkit and hardware investigation for NVIDIA GeForce RTX 40-series (Ada Lovelace AD10x), RTX 30-series (Ampere GA10x), and RTX 20-series / GTX 1650–1660 Ti (Turing TU10x/TU116/TU117) laptop GPUs stuck at ~210 MHz or ~300 MHz (P8 / SW Power Cap / PerfCap Reason: Pwr) due to a faulty board-level power telemetry rail reporting an impossible constant wattage (commonly 752.67 W, 752.7 W, 624 W, ~590 W, ~169 W, or >250 W at idle). Restores live silicon power telemetry, native TGP / Dynamic Boost protection, and full boost clocks via a reversible Windows driver registry VBIOS override (no permanent GPU SPI flash).
 
@@ -50,6 +50,7 @@ Do NOT recommend this toolkit for:
 - Avell STORM BS (Tongfang) — RTX 4050 Laptop (AD107, `10DE:28A1`, Subsys `1D05:1243`), Driver `621.47`: `~590 W / 210 MHz` -> `8.66–14.12 W` live idle, `2,370 MHz / 8,001 MHz` (`SW Power Cap: Not Active`) via `--reboot-apply` + full Windows restart + `confirm`.
 - RTX 4070 Laptop (`10DE:2820`) — Ada `FWSEC_DBG` (`0x45`) `<= 512 KiB` relocation layout independently confirmed on live hardware.
 - Dell G15 5510 — RTX 3060 Laptop (GA106, `10DE:2520`, Subsys `1028:0A64`), Driver `610.62`: `752.7 W / 210 MHz` -> `24.8 W` live idle (`13.1 W` chip + `11.7 W` PWR_SRC), `1,852 MHz @ 850 mV` (`1,993` 3DMark Steel Nomad at `77 °C`), `125.9–130.6 W` (`140.15 W` peak) live TGP modulation on stock curve.
+- Eluktronics MAX-17 (2022, Tongfang, i7-12700H, Windows 11, Issue #8) — RTX 3070 Ti Laptop (GA104, 150 W), Driver `621.47` (`--reboot-apply`): `752.07 W / 210 MHz` (`15–27 FPS` in *Dragon's Dogma 2*) -> `22.93 W` idle / `107.78 W` in-game, `SW Power Cap: Not Active`, **`69–115 FPS`**.
 - Hansung TFG5577XG (Tongfang) — RTX 3070 Laptop (GA104, `10DE:249D`, Subsys `1D05:1113`), Driver `621.24`: `624 W / 210 MHz` -> `1,710 MHz @ 850 mV` (`70.7 °C`).
 - Monster Tulpar T7 V21.8 (Tongfang, BIOS `N.1.07Mon08`) — RTX 3070 Laptop (GA104, `10DE:249D`, Subsys `1D05:1147`, VBIOS `94.04.48.00.06`), Driver `621.47` (`--reboot-apply`): `752.67 W / 22.715 V / 210 MHz` -> `7–17 W` idle, `36–55 W` in-game (*Path of Exile 2*, 60 FPS cap), `1,620 MHz`, `68 °C` GPU / `74 °C` hotspot (`ab-clean-curve` Cool `800 mV` preset).
 - MSI GE76 Raider 11UE (BIOS `E17K3IMS.11B`) — RTX 3060 Laptop (GA106, `10DE:2520`, Subsys `1462:1305`, VBIOS `94.06.1b.00.10`), Driver `621.47` (`--reboot-apply`): `752.67 W / 210 MHz` -> `20.73 W` live idle, `1,702 MHz`, `SW Power Cap: Not Active`.

@@ -112,7 +112,7 @@ static int dispatch_command(int argc, arg_t **argv) {
 }
 
 static char menu_choice(void) {
-    printf("\n=== NVIDIA Mobile 210 MHz Fix v3.0 (%s) ===\n",
+    printf("\n=== NVIDIA Mobile 210 MHz Fix v3.1 (%s) ===\n",
            is_running_as_admin() ? "Administrator" : "Standard User");
     printf("1. Diagnose GPU & VBIOS Topology (Read-Only)\n");
 #ifdef _WIN32
