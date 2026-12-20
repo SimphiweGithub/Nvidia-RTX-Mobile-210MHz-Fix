@@ -13,25 +13,31 @@ GOLDEN_V2 = "E9D259D4A047649CDE378DAB26723959CCFF398660406159B31BCEABEB7B6D9F"
 GOLDEN_V1 = "8BCEBB313011F95CF879751BF11685E58495CE02C2A7D3F946CD60B5C4754153"
 
 
-def run(*args, code=0, mode=None, keys="", admin=False, nvbios=None):
+def run(*args, code=0, mode=None, keys="", admin=False, nvbios=None, sysroot=None):
     env = dict(os.environ)
     env.pop("DIAG_TEST", None)
     env.pop("DIAG_TEST_ADMIN", None)
     env.pop("DELL_NV_NVBIOS", None)
+    env.pop("DELL_NV_SYSROOT", None)
     if mode:
         env["DIAG_TEST"] = mode
     if admin:
         env["DIAG_TEST_ADMIN"] = "1"
     if nvbios is not None:
         env["DELL_NV_NVBIOS"] = str(nvbios)
+    if sysroot is not None:
+        env["DELL_NV_SYSROOT"] = str(sysroot)
     proc = subprocess.run([binary, *args], input=keys, capture_output=True,
                           text=True, env=env, timeout=5)
     assert proc.returncode == code, (args, proc)
     return proc.stdout + proc.stderr
 
 
-def make_fake_nvbios(dirpath: Path, log_file: Path, fail_on: str = "", name: str = "fake-nvbios") -> Path:
+def make_fake_nvbios(dirpath: Path, log_file: Path, fail_on: str = "", name: str = "fake-nvbios", state_dir: Path | None = None) -> Path:
     script = dirpath / name
+    base = state_dir or dirpath
+    enabled_flag = str(base / f".{name}.enabled")
+    disabled_flag = str(base / f".{name}.disabled")
     script.write_text(
         "#!/bin/sh\n"
         f'printf "%s\\n" "$*" >> "{log_file}"\n'
@@ -39,6 +45,57 @@ def make_fake_nvbios(dirpath: Path, log_file: Path, fail_on: str = "", name: str
         '  echo "MOCK_FAIL:$2" >&2\n'
         "  exit 7\n"
         "fi\n"
+        # Enforce real vix-loader preconditions:
+        # 1) prepare refuses an already-existing --output directory and writes profile.json inside it.
+        'if [ "$1" = "system" ] && [ "$2" = "prepare" ]; then\n'
+        '  out=""\n'
+        '  prev=""\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$prev" = "--output" ]; then out="$arg"; break; fi\n'
+        '    prev="$arg"\n'
+        '  done\n'
+        '  if [ -n "$out" ] && [ -e "$out" ]; then\n'
+        '    echo "output path already exists: $out" >&2\n'
+        '    exit 1\n'
+        '  fi\n'
+        '  if [ -n "$out" ]; then\n'
+        '    mkdir -p "$out"\n'
+        '    printf "{}\\n" > "$out/profile.json"\n'
+        '  fi\n'
+        'fi\n'
+        # 2) enroll requires --profile to point to an existing regular file (bootstrap.py:69-86, 1175).
+        'if [ "$1" = "system" ] && [ "$2" = "enroll" ]; then\n'
+        '  prof=""\n'
+        '  prev=""\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$prev" = "--profile" ]; then prof="$arg"; break; fi\n'
+        '    prev="$arg"\n'
+        '  done\n'
+        '  if [ -z "$prof" ] || [ ! -f "$prof" ]; then\n'
+        '    echo "enrollment input is not a regular file: $prof" >&2\n'
+        '    exit 1\n'
+        '  fi\n'
+        'fi\n'
+        # 3) install and enroll refuse while triggers are active (bootstrap.py:448-449, 561-562).
+        f'if [ "$1" = "system" ] && ([ "$2" = "install" ] || [ "$2" = "enroll" ]) && [ -f "{enabled_flag}" ]; then\n'
+        '  echo "active triggers must be disabled first" >&2\n'
+        '  exit 1\n'
+        'fi\n'
+        # 4) reconcile after disable (retained fleet.json / normal default) requires --select-default (engine.py:531-546).
+        f'if [ "$1" = "system" ] && [ "$2" = "reconcile" ] && [ -f "{disabled_flag}" ]; then\n'
+        '  sel=0\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$arg" = "--select-default" ]; then sel=1; fi\n'
+        '  done\n'
+        '  if [ "$sel" -eq 0 ]; then\n'
+        '    echo "foreign or unrelated GRUB default preserved; explicit selection required" >&2\n'
+        '    exit 1\n'
+        '  fi\n'
+        f'  rm -f "{disabled_flag}"\n'
+        'fi\n'
+        f'if [ "$1" = "system" ] && [ "$2" = "enable" ]; then touch "{enabled_flag}"; rm -f "{disabled_flag}"; fi\n'
+        f'if [ "$1" = "system" ] && [ "$2" = "disable" ]; then rm -f "{enabled_flag}"; touch "{disabled_flag}"; fi\n'
+        f'if [ "$1" = "system" ] && [ "$2" = "uninstall" ]; then rm -f "{enabled_flag}" "{disabled_flag}"; fi\n'
         'echo "MOCK_OK:$*"\n'
         "exit 0\n"
     )
@@ -189,18 +246,31 @@ with tempfile.TemporaryDirectory() as tmp:
         code=0, mode="nondell-2520", nvbios=fake_nvbios
     )
     assert GOLDEN_V2 in dry_out and "[DRY-RUN] 1. prepare:" in dry_out
-    assert "[DRY-RUN] 5. enable:" in dry_out and not dry_work.exists()
+    assert "[DRY-RUN] 5. enable:" in dry_out and "harden-hooks" not in dry_out
+    assert not dry_work.exists()
     assert not log_file.exists()
 
-    # Live apply (mocked root) stages exact files and calls all 5 nvbios steps in order
+    # Live apply (mocked root + isolated sysroot) stages exact files, calls all 5 nvbios steps,
+    # and warns READ-ONLY if a legacy DNF hook lacks --defer (even when a comment mentions --defer),
+    # without modifying vix-loader-owned files or creating systemd drop-ins.
+    sysroot = tmp_p / "sysroot"
+    dnf5_hook = sysroot / "etc/dnf/libdnf5-plugins/actions.d/nvidia-vbios.actions"
+    dnf5_hook.parent.mkdir(parents=True)
+    legacy_hook_bytes = (
+        "# Comment mentioning --defer must not hide a legacy command line\n"
+        "post_transaction:::enabled=host-only raise_error=1:/usr/libexec/nvidia-vbios lifecycle post-transaction\n"
+    ).encode()
+    dnf5_hook.write_bytes(legacy_hook_bytes)
+
     live_work = tmp_p / "live-work"
     live_out = run(
         "apply", "--vbios", stock, "--driver-source", drv_src,
         "--allow-non-dell", "--signing-key", mok_key, "--signing-cert", mok_cert,
         "--kernel", "7.3.7-300.fc45.x86_64", "--work-dir", live_work, "--enable-hooks",
-        code=0, mode="nondell-2520", admin=True, nvbios=fake_nvbios
+        code=0, mode="nondell-2520", admin=True, nvbios=fake_nvbios, sysroot=sysroot
     )
     assert "SUCCESS:" in live_out
+    assert "WARNING: Detected legacy vix-loader hook without '--defer'" in live_out
     assert (live_work / "stock-vbios-backup.bin").read_bytes() == stock.read_bytes()
     assert hashlib.sha256((live_work / "patched-relocated-vbios.bin").read_bytes()).hexdigest().upper() == GOLDEN_V2
     calls = log_file.read_text().splitlines()
@@ -208,9 +278,54 @@ with tempfile.TemporaryDirectory() as tmp:
     assert calls[0].startswith("system prepare --device 0000:01:00.0 ")
     assert "--signing-key" in calls[0] and "--signing-certificate" in calls[0]
     assert calls[1] == "system install"
-    assert calls[2] == f"system enroll --profile {live_work / 'profile'}"
+    assert calls[2] == f"system enroll --profile {live_work / 'profile' / 'profile.json'}"
     assert calls[3] == "system reconcile --kernel 7.3.7-300.fc45.x86_64"
     assert calls[4] == "system enable --kernel 7.3.7-300.fc45.x86_64"
+
+    # Verify vix-loader-owned hook file is untouched (preserves owned.json) and no drop-in was written.
+    assert dnf5_hook.read_bytes() == legacy_hook_bytes
+    dropin = sysroot / "etc/systemd/system/nvidia-vbios-reconcile.service.d/50-module-index-umask.conf"
+    assert not dropin.exists()
+
+    # Re-running apply against an existing work_dir or active triggers fails just like real vix-loader.
+    rerun_same = run(
+        "apply", "--vbios", stock, "--driver-source", drv_src,
+        "--allow-non-dell", "--signing-key", mok_key, "--signing-cert", mok_cert,
+        "--kernel", "7.3.7-300.fc45.x86_64", "--work-dir", live_work, "--enable-hooks",
+        code=1, mode="nondell-2520", admin=True, nvbios=fake_nvbios, sysroot=sysroot
+    )
+    assert "already exists" in rerun_same
+    rerun_active = run(
+        "apply", "--vbios", stock, "--driver-source", drv_src,
+        "--allow-non-dell", "--signing-key", mok_key, "--signing-cert", mok_cert,
+        "--kernel", "7.3.7-300.fc45.x86_64", "--work-dir", tmp_p / "live-work-2", "--enable-hooks",
+        code=1, mode="nondell-2520", admin=True, nvbios=fake_nvbios, sysroot=sysroot
+    )
+    assert "active triggers must be disabled first" in rerun_active
+
+    # Plain rollback (system disable) leaves fleet/normal default so apply's reconcile without
+    # --select-default fails just like real vix-loader; rollback --uninstall allows a clean reinstall.
+    run("rollback", code=0, admin=True, nvbios=fake_nvbios, sysroot=sysroot)
+    after_disable = run(
+        "apply", "--vbios", stock, "--driver-source", drv_src,
+        "--allow-non-dell", "--signing-key", mok_key, "--signing-cert", mok_cert,
+        "--kernel", "7.3.7-300.fc45.x86_64", "--work-dir", tmp_p / "live-work-3", "--enable-hooks",
+        code=1, mode="nondell-2520", admin=True, nvbios=fake_nvbios, sysroot=sysroot
+    )
+    assert "explicit selection required" in after_disable
+
+    run("rollback", "--uninstall", code=0, admin=True, nvbios=fake_nvbios, sysroot=sysroot)
+    dnf5_hook.write_text(
+        "# Upgraded vix-loader hook\n"
+        "post_transaction:::enabled=host-only raise_error=1:/usr/libexec/nvidia-vbios lifecycle post-transaction --defer\n"
+    )
+    fresh_out = run(
+        "apply", "--vbios", stock, "--driver-source", drv_src,
+        "--allow-non-dell", "--signing-key", mok_key, "--signing-cert", mok_cert,
+        "--kernel", "7.3.7-300.fc45.x86_64", "--work-dir", tmp_p / "live-work-4", "--enable-hooks",
+        code=0, mode="nondell-2520", admin=True, nvbios=fake_nvbios, sysroot=sysroot
+    )
+    assert "SUCCESS:" in fresh_out and "legacy vix-loader hook" not in fresh_out
 
     # Failure propagation: if enroll fails, reconcile is never executed
     fail_log = tmp_p / "fail.log"
@@ -234,7 +349,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Rollback complete" in rb_live
     assert log_file.read_text().splitlines() == ["system disable"]
     log_file.write_text("")
-    rb_un = run("rollback", "--uninstall", code=0, admin=True, nvbios=fake_nvbios)
+    rb_un = run("rollback", "--uninstall", code=0, admin=True, nvbios=fake_nvbios, sysroot=sysroot)
     assert "Rollback complete" in rb_un
     assert log_file.read_text().splitlines() == ["system uninstall"]
 
