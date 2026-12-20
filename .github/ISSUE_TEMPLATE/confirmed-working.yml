@@ -1,0 +1,40 @@
+name: Confirmed Working Hardware Report
+description: Report a laptop where nv-210mhz-fix restored normal clocks and power telemetry
+title: "Confirmed working: <Laptop Model> (<GPU>)"
+body:
+  - type: input
+    id: laptop
+    attributes:
+      label: Laptop Model & BIOS
+      placeholder: "e.g. Dell G15 5515, BIOS 1.31.0"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU, PCI ID & Driver Version
+      placeholder: "e.g. RTX 3060 Laptop (10DE:2560, Subsys 1028:0A6E), Driver 621.47"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (nvidia-open + nvidia-linux-vbios-vix-loader)
+    validations:
+      required: true
+  - type: textarea
+    id: before_after
+    attributes:
+      label: Before vs. After (Wattage, Clocks, Temps, FPS)
+      placeholder: "Before: 752.7 W / 210 MHz, SW Power Cap Active\nAfter: 18 W idle / 110 W in-game, 1,750 MHz, 70 C"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: Optional diagnose --report output or notes
+      placeholder: "Paste output of `nv-210mhz-fix diagnose --report` if handy"

@@ -1,0 +1,27 @@
+name: New GPU / Unsupported Laptop Request
+description: Request support for a laptop GPU not yet covered by nv-210mhz-fix
+title: "GPU Support Request: <Laptop Model> (<GPU>)"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please attach your read-only diagnostic report AND your stock VBIOS dump (`nv-210mhz-fix.exe diagnose --dump-vbios`, zipped) so we can inspect your power topology offline.
+  - type: input
+    id: laptop
+    attributes:
+      label: Laptop Model & GPU
+      placeholder: "e.g. HP Victus 16, RTX 5060 Laptop"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `nv-210mhz-fix diagnose --report`
+      placeholder: "Paste full terminal output here"
+    validations:
+      required: true
+  - type: textarea
+    id: vbios
+    attributes:
+      label: Stock VBIOS Dump
+      description: "Run `nv-210mhz-fix.exe diagnose --dump-vbios` (or GPU-Z Save BIOS), zip the .bin/.rom file, and drag-and-drop it here."

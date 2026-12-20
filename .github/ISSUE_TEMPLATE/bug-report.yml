@@ -1,0 +1,35 @@
+name: Bug / Apply Failure Report
+description: Report a bug, dry-run failure, or apply/rollback issue
+title: "Bug: <short summary>"
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Toolkit Version & NVIDIA Driver Version
+      placeholder: "e.g. v3.1.1, NVIDIA 621.47"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `nv-210mhz-fix diagnose --report`
+      placeholder: "Paste full diagnostic output here"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Exact Error / Steps to Reproduce
+      placeholder: "What command/menu option did you run and what happened?"
+    validations:
+      required: true
