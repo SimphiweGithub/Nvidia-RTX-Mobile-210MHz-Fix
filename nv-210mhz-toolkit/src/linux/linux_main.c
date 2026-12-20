@@ -43,6 +43,14 @@ static int is_running_as_admin(void) {
     return geteuid() == 0;
 }
 
+static const char *hook_sysroot(void) {
+#ifdef DELL_NV_TEST_MODE
+    const char *root = getenv("DELL_NV_SYSROOT");
+    if (root && *root) return root;
+#endif
+    return "";
+}
+
 static const char *known(const char *value) { return *value ? value : "unavailable"; }
 
 typedef struct {
@@ -390,6 +398,65 @@ static int ensure_work_dir(const char *dir) {
     return 1;
 }
 
+/* Read-only check: never mutate vix-loader-owned trigger files (would break owned.json/rollback). */
+static int hook_file_lacks_defer(const char *path) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 16384) {
+        close(fd);
+        return 0;
+    }
+    char buf[16385];
+    size_t total = 0;
+    while (total < (size_t)st.st_size && total < sizeof(buf) - 1) {
+        ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    const char *p = buf;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char line[1024];
+        if (len < sizeof(line)) {
+            memcpy(line, p, len);
+            line[len] = '\0';
+            const char *s = line;
+            while (*s == ' ' || *s == '\t') ++s;
+            if (*s != '#' && strstr(s, "lifecycle post-transaction") && !strstr(s, "--defer")) {
+                return 1;
+            }
+        }
+        p = nl ? nl + 1 : p + len;
+    }
+    return 0;
+}
+
+static void warn_if_legacy_vix_loader_hooks(void) {
+    const char *root = hook_sysroot();
+    static const char *const hooks[] = {
+        "/etc/dnf/libdnf5-plugins/actions.d/nvidia-vbios.actions",
+        "/etc/dnf/plugins/post-transaction-actions.d/nvidia-vbios.action"
+    };
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); ++i) {
+        char path[4096];
+        if ((size_t)snprintf(path, sizeof(path), "%s%s", root, hooks[i]) >= sizeof(path))
+            continue;
+        if (hook_file_lacks_defer(path)) {
+            fprintf(stderr,
+                    "WARNING: Detected legacy vix-loader hook without '--defer' (%s).\n"
+                    "         vix-loader <= 0.1.10 can deadlock DNF/Akmods on Fedora and create 0600 depmod indexes.\n"
+                    "         Upgrade nvidia-linux-vbios-vix-loader rather than editing its owned hook files directly.\n",
+                    hooks[i]);
+        }
+    }
+}
+
 static void print_topology(const vbios_analysis_t *a) {
     const char *full = " -> v2.1 Full Live Telemetry READY";
     const char *live = " -> v2 Live TGP READY";
@@ -616,10 +683,11 @@ static int cmd_apply_linux(const linux_apply_opts_t *opts) {
     }
     sha256_hex(patched, patched_len, patched_sha);
 
-    char backup_path[4096], patched_path[4096], profile_dir[4096];
+    char backup_path[4096], patched_path[4096], profile_dir[4096], profile_json[4096];
     if ((size_t)snprintf(backup_path, sizeof(backup_path), "%s/stock-vbios-backup.bin", work_dir) >= sizeof(backup_path) ||
         (size_t)snprintf(patched_path, sizeof(patched_path), "%s/patched-relocated-vbios.bin", work_dir) >= sizeof(patched_path) ||
-        (size_t)snprintf(profile_dir, sizeof(profile_dir), "%s/profile", work_dir) >= sizeof(profile_dir)) {
+        (size_t)snprintf(profile_dir, sizeof(profile_dir), "%s/profile", work_dir) >= sizeof(profile_dir) ||
+        (size_t)snprintf(profile_json, sizeof(profile_json), "%s/profile/profile.json", work_dir) >= sizeof(profile_json)) {
         free(stock);
         free(patched);
         fputs("ERROR: Work directory path too long.\n", stderr);
@@ -657,7 +725,7 @@ static int cmd_apply_linux(const linux_apply_opts_t *opts) {
     prep_argv[pi] = NULL;
 
     char *inst_argv[] = { nvbios_bin, "system", "install", NULL };
-    char *enr_argv[]  = { nvbios_bin, "system", "enroll", "--profile", profile_dir, NULL };
+    char *enr_argv[]  = { nvbios_bin, "system", "enroll", "--profile", profile_json, NULL };
     char *rec_argv[]  = { nvbios_bin, "system", "reconcile", "--kernel", (char *)kver, NULL };
     char *ena_argv[]  = { nvbios_bin, "system", "enable", "--kernel", (char *)kver, NULL };
 
@@ -703,6 +771,7 @@ static int cmd_apply_linux(const linux_apply_opts_t *opts) {
         puts("[5/5] Enabling automatic kernel/driver update hooks...");
         rc = run_argv(ena_argv);
         if (rc != 0) { fprintf(stderr, "ERROR: nvbios system enable failed (exit %d).\n", rc); return 1; }
+        warn_if_legacy_vix_loader_hooks();
     }
 
     puts("\nSUCCESS: In-memory VBIOS override staged in a separate GRUB boot entry.");

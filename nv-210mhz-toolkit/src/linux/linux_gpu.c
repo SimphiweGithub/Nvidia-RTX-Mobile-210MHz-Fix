@@ -283,7 +283,15 @@ static void load_nvml(live_gpu_ctx_t *c) {
     /* Use lazy v2 after checking for one active NVIDIA display adapter.
      * NO_ATTACH left that device undiscoverable on the Legion R620 driver. */
     int rc = init();
-    if (rc) {
+    if (rc == 18) { /* NVML_ERROR_LIB_RM_VERSION_MISMATCH */
+        if (c->vbios_override_active) {
+            strcpy(c->status, "NVML/driver version mismatch (18) - run nvbios system status / post-install");
+        } else {
+            strcpy(c->status, "NVML/driver version mismatch (18) - reboot or align NVIDIA driver packages");
+        }
+    } else if (rc == 9) { /* NVML_ERROR_DRIVER_NOT_LOADED */
+        strcpy(c->status, "NVIDIA kernel driver not loaded (9)");
+    } else if (rc) {
         snprintf(c->status, sizeof(c->status), "NVML initialization failed (%d)", rc);
     } else {
         rc = by_bus(c->bdf, &dev);

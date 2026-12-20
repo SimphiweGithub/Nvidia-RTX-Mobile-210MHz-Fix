@@ -39,11 +39,12 @@ ln -s incomplete.so libmock.so
 run_case incomplete
 ln -sf complete.so libmock.so
 NVML_MPS_DEVICE_ENUMERATION=1 MOCK_MODE=mps ./check
-for m in ok incompatible permission wrong-subsystem wrong-bdf partial; do run_case "$m"; done
+for m in ok incompatible driver-not-loaded permission wrong-subsystem wrong-bdf partial; do run_case "$m"; done
 mkdir -p sys/module/nvidia/parameters
 echo 'pci=0000:01:00.0;RmLinuxVbiosOverride=2;RmLinuxVbiosOverrideSize=484864' > sys/module/nvidia/parameters/NVreg_RegistryDwordsPerDevice
 echo 'RmLinuxVbiosOverrideDisable=0' > sys/module/nvidia/parameters/NVreg_RegistryDwords
 run_case override
+run_case override-incompatible
 echo 'RmLinuxVbiosOverrideDisable=1' > sys/module/nvidia/parameters/NVreg_RegistryDwords
 run_case ok
 rm -rf sys/module/nvidia/parameters

@@ -10,7 +10,8 @@ static int mode(const char *key) { return !strcmp(getenv("MOCK_MODE"), key); }
 int nvmlInit_v2(void) {
     assert(!initialized);
     assert(!mode("suspended") && !mode("unknown") && !mode("unbound"));
-    if (mode("incompatible")) return 18;
+    if (mode("incompatible") || mode("override-incompatible")) return 18;
+    if (mode("driver-not-loaded")) return 9;
     initialized = 1;
     return 0;
 }

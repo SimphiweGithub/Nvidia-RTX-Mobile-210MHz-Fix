@@ -19,7 +19,7 @@ int main(void) {
     assert(!strcmp(c.smbios.sys_manufacturer, "LENOVO"));
     assert(c.ac_online == (mode("battery") ? 0 : mode("no-ac") ? -1 : 1));
     assert(c.limit_mw == UINT32_MAX); /* intentionally absent symbol */
-    if (mode("override")) {
+    if (mode("override") || mode("override-incompatible")) {
         assert(c.vbios_override_active == 1 && c.vbios_override_bytes == 484864);
     } else {
         assert(c.vbios_override_active == 0 && c.vbios_override_bytes == 0);
@@ -39,6 +39,9 @@ int main(void) {
         assert(!strcmp(c.power_source, "Undersized"));
     } else {
         assert(!c.nvml_ok && c.utilization == UINT32_MAX && c.power_mw == UINT32_MAX && c.event_reasons == UINT64_MAX);
+        if (mode("incompatible")) assert(strstr(c.status, "reboot or align") != NULL);
+        if (mode("override-incompatible")) assert(strstr(c.status, "nvbios system status") != NULL);
+        if (mode("driver-not-loaded")) assert(strstr(c.status, "driver not loaded (9)") != NULL);
     }
     return 0;
 }

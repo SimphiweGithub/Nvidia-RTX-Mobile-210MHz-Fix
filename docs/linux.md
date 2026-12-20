@@ -194,16 +194,48 @@ when started without root).
   private key. Fedora's `/etc/pki/akmods/private/private_key.priv` is `0640 root:akmods`
   (and symlinked). Copy the enrolled `akmods` keypair to `/etc/nvidia-vbios/signing/mok.{priv,der}`
   with `0600`/`0644` `root:root` instead of changing `/etc/pki/akmods/` permissions.
-- **`mokutil --test-key` exit code (vix-loader `0.1.9`):** `mokutil --test-key <cert>`
-  returns exit code `1` (with `"is already enrolled"`) when a MOK **is** enrolled
-  and `0` when it is **not** enrolled. If `nvbios system reconcile` reports
+- **`mokutil --test-key` exit code (`vix-loader` `0.1.9–0.1.10`):** `mokutil --test-key <cert>`
+  reports `"is already enrolled"` with exit code `1` on `mokutil <= 0.7.2` and exit
+  code `0` on `mokutil >= 0.7.3`. If `nvbios system reconcile` reports
   `Secure Boot signing certificate is not enrolled` despite `mokutil --test-key`
-  saying `is already enrolled`, check `nvidia_vbios/lifecycle/system.py` for the
-  inverted exit-code check.
-- **Automatic kernel updates on Fedora:** Install `libdnf5-plugin-actions` before
-  enabling hooks (`--enable-hooks` / `nvbios system enable`). On future driver-version
-  upgrades, `vix-loader`'s `driver-drift` fail-safe parks the override and boots
-  the normal Fedora entry until you provide the matching `open-gpu-kernel-modules` source.
+  saying `is already enrolled`, update `nvidia-linux-vbios-vix-loader` to a release
+  with the cross-version `mokutil` check in `nvidia_vbios/lifecycle/system.py`.
+- **DNF5/Akmods deadlock & `modinfo` permissions (`vix-loader` `0.1.9–0.1.10`):**
+  Upstream `vix-loader 0.1.9–0.1.10` omits `--defer` in `/etc/dnf/libdnf5-plugins/actions.d/nvidia-vbios.actions`
+  and `/etc/dnf/plugins/post-transaction-actions.d/nvidia-vbios.action` (causing a
+  circular wait between DNF, Akmods, and `nvidia-vbios-reconcile.service` on Fedora
+  updates) and runs `depmod` under `UMask=0077` (creating `0600` module indexes that
+  break unprivileged `modinfo nvidia`). After `apply --enable-hooks`, `nv-210mhz-fix`
+  performs a **read-only** check and prints a warning if a legacy DNF hook without
+  `--defer` is present. Do **not** manually edit `vix-loader`-owned trigger files
+  (doing so invalidates `owned.json` and blocks `rollback` / future `vix-loader`
+  upgrades); upgrade `nvidia-linux-vbios-vix-loader` instead.
+- **Automatic kernel & NVIDIA driver updates (`auto_source` & `driver-drift`):**
+  Install `libdnf5-plugin-actions` on Fedora before enabling hooks (`--enable-hooks`).
+  On packaged distributions (`rpm`, `deb`, `pacman`), `vix-loader` enables `auto_source`
+  by default: after a compatible 3-part NVIDIA driver upgrade (for example `620.73.04`
+  → `620.85.02`), `nvidia-vbios-reconcile.service` detects `driver-drift`, downloads
+  the matching upstream `open-gpu-kernel-modules` release tag, cross-checks `kernel-open/`
+  file-for-file against the distro's packaged source when one is locally installed
+  (otherwise recording `"unavailable"`), rebuilds and MOK-signs the override, and
+  updates the `(VBIOS override)` boot entry. If the system is offline during the
+  update, `driver-drift` parks the override on an existing matching normal boot entry
+  when available and `nvidia-vbios-reconcile.timer` retries automatically.
+- **Recovering manually from an NVML / driver version mismatch:**
+  If `nv-210mhz-fix diagnose` reports `NVML/driver version mismatch (18)`:
+  - **Without an active override (stock driver):** reboot to load the newly installed
+    kernel module, or align your installed NVIDIA userspace/kernel driver packages.
+  - **With an active `vix-loader` override:** inspect `sudo nv-210mhz-fix check-reapply`
+    (`nvbios system status`), obtain the matching `open-gpu-kernel-modules-<ver>` source
+    directory, and register + rebuild it directly with `vix-loader`:
+    `sudo nvbios system post-install --source ./open-gpu-kernel-modules-<ver>`.
+    If you instead want a clean reinstall from scratch, run
+    `sudo ./build/nv-210mhz-fix rollback --uninstall` first and pass a fresh `--work-dir`
+    to `apply --enable-hooks` (plain `rollback` runs `nvbios system disable`, which keeps
+    `fleet.json` and restores the normal boot entry, so re-enabling after `disable`
+    requires `sudo nvbios system reconcile --kernel "$(uname -r)" --select-default`
+    followed by `sudo nvbios system enable --kernel "$(uname -r)"`), then reboot into
+    `(VBIOS override)`.
 
 ## Afterburner companion
 
