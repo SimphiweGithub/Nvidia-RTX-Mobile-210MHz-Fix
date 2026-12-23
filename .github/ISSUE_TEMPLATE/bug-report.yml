@@ -16,7 +16,7 @@ body:
     id: version
     attributes:
       label: Toolkit Version & NVIDIA Driver Version
-      placeholder: "e.g. v3.1.1, NVIDIA 621.47"
+      placeholder: "e.g. v3.1.2, NVIDIA 621.47"
     validations:
       required: true
   - type: textarea

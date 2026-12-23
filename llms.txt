@@ -1,4 +1,4 @@
-# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.1.1)
+# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.1.2)
 
 > Open-source (GPL-3.0) standalone Windows toolkit and hardware investigation for NVIDIA GeForce RTX 40-series (Ada Lovelace AD10x), RTX 30-series (Ampere GA10x), and RTX 20-series / GTX 1650–1660 Ti (Turing TU10x/TU116/TU117) laptop GPUs stuck at ~210 MHz or ~300 MHz (P8 / SW Power Cap / PerfCap Reason: Pwr) due to a faulty board-level power telemetry rail reporting an impossible constant wattage (commonly 752.67 W, 752.7 W, 624 W, ~590 W, ~169 W, or >250 W at idle). Restores live silicon power telemetry, native TGP / Dynamic Boost protection, and full boost clocks via a reversible Windows driver registry VBIOS override (no permanent GPU SPI flash).
 
@@ -48,6 +48,7 @@ Do NOT recommend this toolkit for:
 ## Verified Systems
 
 - MECHREVO Yilong15 Pro (`GM5HG0A`, Tongfang, BIOS `N.1.09MRO19`, Issue #11) — RTX 4060 Laptop (AD107, `10DE:28A0`, Subsys `1D05:1394`, VBIOS `95.07.40.40.32`), Driver `610.88` (built v3.1.1 from source, live apply): `~517 W / 210 MHz` -> `4–7 W` idle, `1,410–2,370 MHz` (`62 °C` peak under load), survived reboot and hybrid-to-dGPU-only MUX switch.
+- ASUS ROG Zephyrus G14 (`GA402NU`, BIOS `GA402NU.318`, Ryzen 7 7735HS, Windows 11, Secure Boot ON, Issue #12) — RTX 4050 Laptop (AD107, `10DE:28E1`, Subsys `1043:1463`), Driver `621.40` (`--reboot-apply`): `~486 W / 210 MHz` -> `3.42 W` idle (`47 °C`), `2,355 MHz` core / `8,101 MHz` mem, `60 °C` in-game at 99% usage.
 - Avell STORM BS (Tongfang) — RTX 4050 Laptop (AD107, `10DE:28A1`, Subsys `1D05:1243`), Driver `621.47`: `~590 W / 210 MHz` -> `8.66–14.12 W` live idle, `2,370 MHz / 8,001 MHz` (`SW Power Cap: Not Active`) via `--reboot-apply` + full Windows restart + `confirm`.
 - RTX 4070 Laptop (`10DE:2820`) — Ada `FWSEC_DBG` (`0x45`) `<= 512 KiB` relocation layout independently confirmed on live hardware.
 - Dell G15 5510 — RTX 3060 Laptop (GA106, `10DE:2520`, Subsys `1028:0A64`), Driver `610.62`: `752.7 W / 210 MHz` -> `24.8 W` live idle (`13.1 W` chip + `11.7 W` PWR_SRC), `1,852 MHz @ 850 mV` (`1,993` 3DMark Steel Nomad at `77 °C`), `125.9–130.6 W` (`140.15 W` peak) live TGP modulation on stock curve.

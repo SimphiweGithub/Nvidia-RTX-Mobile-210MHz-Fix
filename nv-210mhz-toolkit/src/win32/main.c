@@ -4,7 +4,7 @@
 #include "../core/vbios.h"
 #include "../core/sha256.h"
 
-#define TOOL_VERSION "v3.1.1"
+#define TOOL_VERSION "v3.1.2"
 
 static void sanitize_ver_component(const char *in, char *out, size_t out_sz) {
     size_t pos = 0;

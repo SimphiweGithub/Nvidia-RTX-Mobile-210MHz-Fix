@@ -312,8 +312,11 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         }
     }
 
-    /* Discover live on-die/VRM silicon sensors (class=1, rail=0x01: MSVDD 1x + NVVDD >1x),
-     * cross-checking against Power Sensors Table (dev_type != disabled/INA219/INA3221). */
+    /* Discover live on-die/VRM silicon sensors (class=1, rail=0x01: MSVDD + NVVDD),
+     * cross-checking against Power Sensors Table (dev_type != disabled/INA219/INA3221).
+     * Ampere uses slope=4096 for MSVDD (ch[18]) and slope=16384 for NVVDD (ch[19]);
+     * Ada uses slope=4096 for both MSVDD (ch[18], dev[5]) and NVVDD (ch[19], dev[6]);
+     * Turing has a single slope=4096 channel (ch[19], dev[6]) promoted to NVVDD below. */
     for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
         const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
         if (rec[0] == 1 && rec[1] == 0x01) {
@@ -331,7 +334,8 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
                 out->msvdd_slope    = slope;
                 out->msvdd_dev_idx  = dev_idx;
                 out->msvdd_dev_type = dev_type;
-            } else if (slope > 4096 && (!out->has_live_nvvdd || slope > out->nvvdd_slope)) {
+            } else if ((slope > 4096 && (!out->has_live_nvvdd || slope > out->nvvdd_slope)) ||
+                       (slope == 4096 && out->has_msvdd && !out->has_live_nvvdd)) {
                 out->has_live_nvvdd = 1;
                 out->nvvdd_ch       = ch;
                 out->nvvdd_slope    = slope;
