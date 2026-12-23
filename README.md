@@ -104,6 +104,7 @@ Full step-by-step guides: [Toolkit README](nv-210mhz-toolkit/README.md) • [Gui
 
 | Laptop | GPU & PCI ID | Driver | Before → After |
 | :--- | :--- | :--- | :--- |
+| **MECHREVO Yilong15 Pro (`GM5HG0A`)** *(Tongfang, live)* | RTX 4060 (`AD107`, `10DE:28A0`, Subsys `1D05:1394`) | `610.88` | `~517 W / 210 MHz` → **`2,370 MHz`** (`4–7 W` idle, `62 °C` peak under load, survived reboot + MUX dGPU-only switch, [Issue #11](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/11)) |
 | **Avell STORM BS** *(Tongfang, live)* | RTX 4050 (`AD107`, `10DE:28A1`, Subsys `1D05:1243`) | `621.47` | `~590 W / 210 MHz` → **`2,370 MHz / 8,001 MHz`** (`8.66–14.12 W` live idle, `800 mV` curve, `--reboot-apply`) |
 | **Dell G15 5510** *(live)* | RTX 3060 (`GA106`, `10DE:2520`, Subsys `1028:0A64`) | `610.62` | `752.7 W / 210 MHz` → **`1,800–1,852 MHz @ 850 mV`** (`1,993` Steel Nomad, `77 °C` peak) |
 | **Dell G15 5515** *(live)* | RTX 3060 (`GA106`, `10DE:2560`, Subsys `1028:0A6E`) | `621.01` | `632–638 W / 210 MHz` → **`1,680–1,930 MHz` @ full `130 W` TGP** (`6–17 W` idle, `37–60 °C`, Chinese Win11, `--reboot-apply`, [Issue #9](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/9)) |
@@ -117,7 +118,7 @@ Full step-by-step guides: [Toolkit README](nv-210mhz-toolkit/README.md) • [Gui
 | **Offline `build-offline` (`21/21`)** | Dell, ASUS, HP, MSI, Clevo (`1650`, `1660 Ti`, `2060–2080`, `3050–3080`, `4050–4090`) | — | All 21 reference Mobile VBIOS & dual-bank SPI `.rom` images verified `<= 512 KiB` |
 
 - **Live Turing verification:** Confirmed on **GTX 1650 Max-Q (`TU117M` `10DE:1F9D`, `610.74`)** by `@BellamineOussama` ([Issue #5](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/5)).
-- **Live Ada verification:** Confirmed on **RTX 4050 Laptop (`621.47`)** by `@JoaoDalri` ([Issue #4](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/4)); the same `FWSEC_DBG` (`0x45`) `<= 512 KiB` relocation layout was also independently confirmed on **RTX 4070 Laptop (`10DE:2820`)**.
+- **Live Ada verification:** Confirmed on **RTX 4060 Laptop (`610.88`)** by `@QAQAAA233` ([Issue #11](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/11)) and **RTX 4050 Laptop (`621.47`)** by `@JoaoDalri` ([Issue #4](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/issues/4)); the same `FWSEC_DBG` (`0x45`) `<= 512 KiB` relocation layout was also independently confirmed on **RTX 4070 Laptop (`10DE:2820`)**.
 - **Live `v2.1+` wattage verification (`Dell G15 5510`, Driver `610.62`):** **`24.8 W`** idle (`13.1 W` Chip + `11.7 W` `PWR_SRC`) → **`62.7–72.1 W`** gaming (`850 mV`, `71 °C`) → **`125.9–130.6 W` (`140.15 W` peak)** stock Dynamic Boost modulation without dropping back to `210 MHz`.
 - **Related diagnosis (Issue #1):** **ASUS TUF F15 (`FX506HCB`, RTX 3050 `GA107`)** matched the identical `752.673 W` / `22.715 V` broken rail fault while retaining live `NVVDD` telemetry.
 

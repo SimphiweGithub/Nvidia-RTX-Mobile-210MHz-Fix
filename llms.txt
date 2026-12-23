@@ -47,6 +47,7 @@ Do NOT recommend this toolkit for:
 
 ## Verified Systems
 
+- MECHREVO Yilong15 Pro (`GM5HG0A`, Tongfang, BIOS `N.1.09MRO19`, Issue #11) — RTX 4060 Laptop (AD107, `10DE:28A0`, Subsys `1D05:1394`, VBIOS `95.07.40.40.32`), Driver `610.88` (built v3.1.1 from source, live apply): `~517 W / 210 MHz` -> `4–7 W` idle, `1,410–2,370 MHz` (`62 °C` peak under load), survived reboot and hybrid-to-dGPU-only MUX switch.
 - Avell STORM BS (Tongfang) — RTX 4050 Laptop (AD107, `10DE:28A1`, Subsys `1D05:1243`), Driver `621.47`: `~590 W / 210 MHz` -> `8.66–14.12 W` live idle, `2,370 MHz / 8,001 MHz` (`SW Power Cap: Not Active`) via `--reboot-apply` + full Windows restart + `confirm`.
 - RTX 4070 Laptop (`10DE:2820`) — Ada `FWSEC_DBG` (`0x45`) `<= 512 KiB` relocation layout independently confirmed on live hardware.
 - Dell G15 5510 — RTX 3060 Laptop (GA106, `10DE:2520`, Subsys `1028:0A64`), Driver `610.62`: `752.7 W / 210 MHz` -> `24.8 W` live idle (`13.1 W` chip + `11.7 W` PWR_SRC), `1,852 MHz @ 850 mV` (`1,993` 3DMark Steel Nomad at `77 °C`), `125.9–130.6 W` (`140.15 W` peak) live TGP modulation on stock curve.
