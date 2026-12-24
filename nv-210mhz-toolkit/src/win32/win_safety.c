@@ -186,9 +186,28 @@ int create_rollback_tasks(const wchar_t *exe_path, char *err_out, size_t err_out
     return 1;
 }
 
+static void get_pending_confirm_flag_path(const wchar_t *exe_path, wchar_t *out, size_t cap) {
+    wchar_t base[MAX_PATH] = {0};
+    if (exe_path && exe_path[0]) {
+        wcsncpy(base, exe_path, MAX_PATH - 1);
+    } else {
+        GetModuleFileNameW(NULL, base, MAX_PATH);
+    }
+    wchar_t *slash = wcsrchr(base, L'\\');
+    if (slash) *slash = L'\0';
+    _snwprintf(out, cap, L"%s\\backups\\reboot-confirm.pending", base);
+}
+
 int create_reboot_rollback_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz) {
     clear_rollback_tasks();
-    return register_scheduled_task_xml_ex(TASK_ROLLBACK_BOOT, exe_path, L"rollback --auto", NULL, L"PT3M", err_out, err_out_sz);
+    if (!register_scheduled_task_xml_ex(TASK_ROLLBACK_BOOT, exe_path, L"rollback --auto", NULL, L"PT3M", err_out, err_out_sz)) {
+        return 0;
+    }
+    wchar_t flag_path[MAX_PATH];
+    get_pending_confirm_flag_path(exe_path, flag_path, MAX_PATH);
+    const char marker[] = "pending-reboot-confirm\r\n";
+    write_file_bytes_w(flag_path, marker, sizeof(marker) - 1);
+    return 1;
 }
 
 void clear_rollback_tasks(void) {
@@ -196,6 +215,9 @@ void clear_rollback_tasks(void) {
     delete_scheduled_task_quiet(TASK_ROLLBACK_BOOT);
     delete_scheduled_task_quiet(LEGACY_ROLLBACK_TIMER);
     delete_scheduled_task_quiet(LEGACY_ROLLBACK_BOOT);
+    wchar_t flag_path[MAX_PATH];
+    get_pending_confirm_flag_path(NULL, flag_path, MAX_PATH);
+    DeleteFileW(flag_path);
 }
 
 int enable_thermal_guard_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz) {

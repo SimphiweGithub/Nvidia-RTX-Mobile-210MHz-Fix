@@ -120,6 +120,28 @@ int main(void) {
     free(out);
     out = NULL;
 
+    /* Ada-style dual-rail regression: both MSVDD (ch[18]) and NVVDD (ch[19]) with slope=4096 must both be detected. */
+    {
+        uint8_t *ada_sim = malloc(n);
+        assert(ada_sim);
+        memcpy(ada_sim, data, n);
+        vbios_analysis_t orig_a;
+        assert(parse(ada_sim, n, &orig_a) && orig_a.has_msvdd && orig_a.has_live_nvvdd);
+        uint8_t t_hs  = ada_sim[orig_a.topo_offset + 1];
+        uint8_t ch_sz = ada_sim[orig_a.topo_offset + 2];
+        size_t nv_off = orig_a.topo_offset + t_hs + (size_t)orig_a.nvvdd_ch * ch_sz;
+        /* Mutate ch[19] slope from Ampere 16384 -> Ada 4096 */
+        ada_sim[nv_off + 6] = 0x00;
+        ada_sim[nv_off + 7] = 0x10;
+        ada_sim[nv_off + 8] = 0x00;
+        ada_sim[nv_off + 9] = 0x00;
+        vbios_analysis_t ada_a;
+        assert(parse(ada_sim, n, &ada_a));
+        assert(ada_a.has_msvdd && ada_a.msvdd_ch == orig_a.msvdd_ch && ada_a.msvdd_slope == 4096);
+        assert(ada_a.has_live_nvvdd && ada_a.nvvdd_ch == orig_a.nvvdd_ch && ada_a.nvvdd_slope == 4096);
+        free(ada_sim);
+    }
+
     /* Unstripped / oversized / truncated payloads must fail GSP check. */
     assert(!verify_gsp_override_payload(data, n, 0x10de, 0x2520, &legacy_off, err, sizeof(err)));
     assert(!verify_gsp_override_payload(data, 0x100, 0x10de, 0x2520, &legacy_off, err, sizeof(err)));

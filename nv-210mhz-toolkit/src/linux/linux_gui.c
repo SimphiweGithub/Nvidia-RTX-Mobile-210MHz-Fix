@@ -14,7 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define GUI_VERSION "v3.2.0"
+#define GUI_VERSION "v3.2.1"
 #define APP_TITLE   "NVIDIA Mobile 210 MHz Fix"
 
 /* Minimal opaque GTK3/GLib/GObject ABI types */
@@ -292,11 +292,11 @@ static void update_status_ui(const char *gpu, const char *drv, const char *telem
     if (st == ST_BROKEN) {
         G.gtk_style_context_add_class(dctx, "dot-err");
         G.gtk_label_set_text((GtkLabel *)UI.lbl_status, "210 MHz power bug detected");
-        G.gtk_label_set_text((GtkLabel *)UI.lbl_act_title, "Build patched VBIOS for in-memory Linux loader");
+        G.gtk_label_set_text((GtkLabel *)UI.lbl_act_title, "Apply reversible in-memory VBIOS fix (via nvbios)");
         G.gtk_label_set_text((GtkLabel *)UI.lbl_act_desc,
-            "Generates a verified <= 512 KiB dual-rail (MSVDD + NVVDD) image from your stock VBIOS "
-            "dump for nvidia-linux-vbios-vix-loader (nvbios). Zero SPI flashing.");
-        G.gtk_button_set_label((GtkButton *)UI.btn_primary, "Build Patched VBIOS...");
+            "Select your stock VBIOS dump (.rom/.bin). Automatically detects nvidia-open driver "
+            "source and Secure Boot MOK keys, builds a verified <= 512 KiB image, and installs via pkexec.");
+        G.gtk_button_set_label((GtkButton *)UI.btn_primary, "Apply Fix...");
         G.gtk_style_context_add_class(pctx, "btn-primary");
     } else if (st == ST_FIXED) {
         G.gtk_style_context_add_class(dctx, "dot-ok");
@@ -385,7 +385,8 @@ static void parse_linux_diagnose(const char *txt) {
             char *c = strstr(clk, " /"); if (c) *c = '\0';
         } else if (strncmp(line, "SW Power Cap", 12) == 0) {
             if (strstr(val, "ACTIVE") != NULL) sw_cap = 1;
-        } else if (strstr(line, "V2 LIVE") != NULL || strstr(line, "OVERRIDE ACTIVE") != NULL) {
+        } else if ((strncmp(line, "In-Memory Override", 18) == 0 && strstr(val, "ACTIVE") != NULL) ||
+                   strstr(line, "V2 LIVE") != NULL || strstr(line, "OVERRIDE ACTIVE") != NULL) {
             fixed = 1;
         }
     }
@@ -522,9 +523,46 @@ static void cb_build_offline(void) {
     G.g_free(in_path);
 }
 
+static void run_cli_elevated(const char *args, int kind) {
+    if (UI.busy) return;
+    bg_job_t *job = (bg_job_t *)calloc(1, sizeof(bg_job_t));
+    if (!job) return;
+    set_busy(1);
+    if (geteuid() == 0) {
+        snprintf(job->cmd, sizeof(job->cmd), "\"%.500s\" %.480s 2>&1", UI.cli_path, args);
+    } else {
+        snprintf(job->cmd, sizeof(job->cmd), "pkexec \"%.480s\" %.460s 2>&1", UI.cli_path, args);
+    }
+    job->kind = kind;
+    pthread_t th;
+    if (pthread_create(&th, NULL, bg_thread, job) == 0) pthread_detach(th);
+    else { free(job); set_busy(0); }
+}
+
+static void cb_apply_linux(void) {
+    if (UI.demo_mode) {
+        apply_demo(1);
+        set_active_tab("fix");
+        return;
+    }
+    GtkWidget *dlg = G.gtk_file_chooser_dialog_new(
+        "Select Stock VBIOS Dump (.rom / .bin)", (GtkWindow *)UI.win, 0 /* OPEN */,
+        "Cancel", -6, "Apply Fix", -3, NULL);
+    int r = G.gtk_dialog_run(dlg);
+    char *in_path = (r == -3) ? G.gtk_file_chooser_get_filename((GtkFileChooser *)dlg) : NULL;
+    G.gtk_widget_destroy(dlg);
+    if (!in_path) return;
+
+    char args[900];
+    snprintf(args, sizeof(args), "apply --vbios \"%.420s\"", in_path);
+    set_active_tab("log");
+    run_cli_elevated(args, 3);
+    G.g_free(in_path);
+}
+
 static void cb_primary(void) {
     if (UI.demo_mode) { apply_demo(UI.demo_idx == 0 ? 1 : 0); return; }
-    if (UI.state == ST_BROKEN) cb_build_offline();
+    if (UI.state == ST_BROKEN) cb_apply_linux();
     else if (UI.state == ST_FIXED) { set_active_tab("log"); run_cli("check-reapply", 3); }
     else run_cli("diagnose", 1);
 }
@@ -538,7 +576,7 @@ static void cb_check_reapply(void) {
 static void cb_rollback(void) {
     if (UI.demo_mode) { apply_demo(0); set_active_tab("fix"); return; }
     set_active_tab("log");
-    run_cli("rollback --dry-run", 3);
+    run_cli_elevated("rollback", 3);
 }
 
 static void cb_copy_report(void) {

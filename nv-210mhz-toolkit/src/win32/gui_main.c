@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GUI_VERSION      L"v3.2.0"
+#define GUI_VERSION      L"v3.2.1"
 #define APP_TITLE        L"NVIDIA Mobile 210 MHz Fix"
 
 #define WM_APP_LOG_LINE  (WM_APP + 10)
@@ -300,7 +300,10 @@ static void parse_diagnose_output(const char *full_text) {
             else g_gpu.fix_active = 0;
         }
     }
-    g_gpu.boot_task_armed = check_sched_task_exists(L"Nv210BootRollback");
+    wchar_t pending_flag[MAX_PATH];
+    get_sibling_exe(L"backups\\reboot-confirm.pending", pending_flag, MAX_PATH);
+    g_gpu.boot_task_armed = (GetFileAttributesW(pending_flag) != INVALID_FILE_ATTRIBUTES) ||
+                            check_sched_task_exists(L"Nv210BootRollback");
     g_guard_enabled       = check_sched_task_exists(L"Nv210ThermalGuard");
     compute_wizard_state();
 }
@@ -1125,6 +1128,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_busy = 0;
         if (kind == 2 && ec == 0) {
             MessageBoxW(hwnd, L"Diagnostic report copied to clipboard.", APP_TITLE, MB_OK);
+        } else if ((kind == 3 || kind == 4 || kind == 5 || kind == 6) && ec != 0) {
+            /* Keep error output visible instead of overwriting with diagnose */
+            g_tab = TAB_LOG;
+            sync_ui();
+            return 0;
         } else if (kind == 3 || kind == 4 || kind == 5) {
             run_cli_task(L"diagnose", 1);
             return 0;

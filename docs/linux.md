@@ -1,7 +1,7 @@
 # NVIDIA RTX Mobile 210 MHz Fix on Linux
 
-**Native Linux port of v2.2.0 (diagnosis, verified offline payload builder, and
-in-memory `apply` / `rollback` via `nvbios`).**
+**Native Linux port (`v3.2.1` — diagnosis, verified offline payload builder,
+auto-discovered in-memory `apply` / `rollback` via `nvbios`, and lightweight GTK3 GUI).**
 The Linux binaries identify the GPU, report power anomalies and active override
 state, generate verified `<= 512 KiB` offline VBIOS payloads (`build-offline`),
 and orchestrate reversible in-memory loading and rollback via
@@ -25,8 +25,14 @@ source-event tests and driver audit.
   - **Arch / CachyOS / EndeavourOS / Manjaro:** `pacman`, `mkinitcpio`, `grub` / `systemd-boot` / `uki`
 - **Requirements for live `apply`:**
   1. **NVIDIA Open Kernel Module (`nvidia-open`, `615.x` / `620.x+`)** — the closed-source proprietary module cannot be patched to accept an in-memory GSP VBIOS override.
-  2. **Supported GPU (`RTX 30` Ampere or `RTX 20 / GTX 1660 Ti` Turing Mobile)** + **full stock VBIOS dump** (`~560–610 KiB`, not Linux `sysfs rom`).
+  2. **Supported GPU (`RTX 40` Ada, `RTX 30` Ampere, `RTX 20` / `GTX 1650–1660 Ti` Turing Mobile)** + **full stock VBIOS dump** (`~560–660 KiB`, not Linux `sysfs rom`).
   3. **Standard (non-immutable) `x86_64` Linux** (immutable OS images such as Silverblue/Bazzite/SteamOS are not directly supported).
+
+### Quick Start (GUI or 1-Command CLI)
+
+1. Download `rtx-mobile-210mhz-fix-linux-x86_64.tar.gz` from [Releases](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest) (or build with `make` below).
+2. **GUI:** Run `./nv-210mhz-gui` (uses system `libgtk-3.so.0`, zero extra dependencies) — click **Apply Fix...**, pick your stock `.rom`/`.bin` dump, and authenticate via `pkexec`.
+3. **CLI:** `nv-210mhz-fix apply --vbios <stock.bin>` automatically detects your `nvidia-open` source (`/usr/src/nvidia*`, `/var/lib/dkms/nvidia*`) and Secure Boot MOK keys (Fedora `/etc/pki/akmods/` & Ubuntu `/var/lib/shim-signed/mok/`) — you only need `--driver-source` if yours is in a custom path.
 
 ### Install prerequisites & build
 

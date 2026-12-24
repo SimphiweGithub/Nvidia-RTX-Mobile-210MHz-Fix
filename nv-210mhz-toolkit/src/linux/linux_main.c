@@ -1,5 +1,6 @@
-/* Native Linux front end for the v2.2 C11 toolkit. */
+/* Native Linux front end for the v3.2.1 C11 toolkit. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <linux/magic.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -102,7 +103,7 @@ static int cmd_diagnose(int report_mode) {
         printf("- **Laptop:** %s %s (BIOS `%s`)\n", vendor, model, bios);
     } else {
         puts("=================================================================");
-        puts(" NVIDIA RTX Mobile 210 MHz Diagnostic Report v2.2 (Read-Only)");
+        puts(" NVIDIA RTX Mobile 210 MHz Diagnostic Report v3.2.1 (Read-Only)");
         puts("=================================================================");
         printf("System Manufacturer : %s\nSystem Product      : %s\n", vendor, model);
         printf("System BIOS         : %s (%s)\n", bios, known(c.smbios.bios_vendor));
@@ -567,12 +568,82 @@ static int cmd_build_offline(const char *input, const char *output, int fixed, i
     return 0;
 }
 
-static int cmd_apply_linux(const linux_apply_opts_t *opts) {
-    if (!opts->vbios_path || !opts->driver_source) {
-        fputs("ERROR: Linux apply requires --vbios <stock.bin> and --driver-source <open-gpu-kernel-modules-dir>.\n", stderr);
+static int auto_discover_driver_source(char *out, size_t out_sz) {
+    static const char *const roots[] = {
+        "/usr/src",
+        "/var/lib/dkms",
+        "/usr/src/akmods"
+    };
+    for (size_t ri = 0; ri < sizeof(roots) / sizeof(roots[0]); ++ri) {
+        DIR *d = opendir(roots[ri]);
+        if (!d) continue;
+        struct dirent *de;
+        char best[PATH_MAX] = {0};
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            if (strncmp(de->d_name, "nvidia", 6) != 0 &&
+                strncmp(de->d_name, "open-gpu-kernel-modules", 23) != 0) continue;
+            char cand[PATH_MAX];
+            if ((size_t)snprintf(cand, sizeof(cand), "%s/%s", roots[ri], de->d_name) >= sizeof(cand)) continue;
+            if (!is_existing_dir(cand)) continue;
+            char mk[PATH_MAX];
+            if ((size_t)snprintf(mk, sizeof(mk), "%s/kernel-open/Makefile", cand) < sizeof(mk) &&
+                access(mk, R_OK) == 0) {
+                if (!best[0] || strcmp(cand, best) > 0) snprintf(best, sizeof(best), "%s", cand);
+                continue;
+            }
+            if ((size_t)snprintf(mk, sizeof(mk), "%s/Makefile", cand) < sizeof(mk) &&
+                access(mk, R_OK) == 0) {
+                if (!best[0] || strcmp(cand, best) > 0) snprintf(best, sizeof(best), "%s", cand);
+            }
+        }
+        closedir(d);
+        if (best[0]) {
+            if ((size_t)snprintf(out, out_sz, "%s", best) < out_sz) return 1;
+        }
+    }
+    return 0;
+}
+
+static int auto_discover_mok_keys(const char **out_key, const char **out_cert) {
+    static const struct { const char *key; const char *cert; } pairs[] = {
+        { "/etc/pki/akmods/private/private_key.priv", "/etc/pki/akmods/certs/public_key.der" },
+        { "/var/lib/shim-signed/mok/MOK.priv",        "/var/lib/shim-signed/mok/MOK.der" }
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        if (is_regular_nonlink_file(pairs[i].key) && is_regular_nonlink_file(pairs[i].cert)) {
+            *out_key  = pairs[i].key;
+            *out_cert = pairs[i].cert;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int cmd_apply_linux(const linux_apply_opts_t *in_opts) {
+    linux_apply_opts_t local_opts = *in_opts;
+    linux_apply_opts_t *opts = &local_opts;
+    char auto_drv[PATH_MAX] = {0};
+
+    if (!opts->vbios_path) {
+        fputs("ERROR: Linux apply requires --vbios <stock.bin> (and optional --driver-source <dir>).\n", stderr);
         fputs("       Tip: Dump full stock VBIOS via Windows NVAPI/GPU-Z/nvflash (Linux sysfs rom is truncated on Ampere).\n", stderr);
         fputs("       Pass --dry-run to validate gates, patch/verify the payload, and preview exact nvbios commands.\n", stderr);
         return 1;
+    }
+    if (!opts->driver_source) {
+        if (!getenv("DIAG_TEST") && auto_discover_driver_source(auto_drv, sizeof(auto_drv))) {
+            opts->driver_source = auto_drv;
+            printf("[AUTO] Detected NVIDIA open driver source: %s\n", opts->driver_source);
+        } else {
+            fputs("ERROR: Could not auto-detect NVIDIA open driver source; pass --driver-source <open-gpu-kernel-modules-dir>.\n", stderr);
+            return 1;
+        }
+    }
+    if (!opts->signing_key && !opts->signing_cert && !getenv("DIAG_TEST")) {
+        if (auto_discover_mok_keys(&opts->signing_key, &opts->signing_cert)) {
+            printf("[AUTO] Detected Secure Boot MOK keys: %s / %s\n", opts->signing_key, opts->signing_cert);
+        }
     }
     if (!valid_path_arg(opts->vbios_path) || !is_existing_dir(opts->driver_source)) {
         fputs("ERROR: Invalid --vbios path or --driver-source directory does not exist.\n", stderr);
@@ -844,12 +915,12 @@ static int cmd_check_reapply(void) {
 }
 
 static void print_usage(void) {
-    puts("nv-210mhz-fix - NVIDIA Mobile 210 MHz Workaround (v3.0 Universal Live Telemetry)\n");
+    puts("nv-210mhz-fix - NVIDIA Mobile 210 MHz Workaround (v3.2.1 Universal Live Telemetry)\n");
     puts("Usage:");
     puts("  nv-210mhz-fix                       Interactive menu");
     puts("  nv-210mhz-fix diagnose [--report]   Read-only check (--report prints anonymized Markdown)");
     puts("  nv-210mhz-fix check-reapply         Inspect live override & nvbios readiness");
-    puts("  nv-210mhz-fix apply --vbios <stock.bin> --driver-source <dir> [options]");
+    puts("  nv-210mhz-fix apply --vbios <stock.bin> [--driver-source <dir>] [options]");
     puts("      [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]");
     puts("      [--signing-key <priv> --signing-cert <der>] [--kernel <kver>]");
     puts("      [--work-dir <dir>] [--enable-hooks] [--dry-run]");

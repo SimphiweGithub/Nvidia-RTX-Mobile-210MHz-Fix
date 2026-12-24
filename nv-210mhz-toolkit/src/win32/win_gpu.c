@@ -26,7 +26,12 @@ int load_nvapi(nvapi_api_t *api) {
         api->mod = NULL;
         return 0;
     }
-    return api->init() == 0;
+    if (api->init() != 0) {
+        FreeLibrary(api->mod);
+        api->mod = NULL;
+        return 0;
+    }
+    return 1;
 }
 
 int load_nvml(nvml_api_t *api) {
@@ -56,12 +61,29 @@ int load_nvml(nvml_api_t *api) {
     api->get_temp        = (fn_nvml_temp_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetTemperature");
     api->get_clock       = (fn_nvml_clock_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetClockInfo");
     api->get_reasons     = (fn_nvml_u64_out_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetCurrentClocksEventReasons");
+    if (!api->get_reasons) {
+        api->get_reasons = (fn_nvml_u64_out_t)(void *)GetProcAddress(api->mod, "nvmlDeviceGetCurrentClocksThrottleReasons");
+    }
     if (!api->init || !api->get_count || !api->get_handle) {
         FreeLibrary(api->mod);
         api->mod = NULL;
         return 0;
     }
-    return api->init() == 0;
+    if (api->init() != 0) {
+        FreeLibrary(api->mod);
+        api->mod = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+static int wcs_contains_ci(const wchar_t *haystack, const wchar_t *needle) {
+    if (!haystack || !needle || !*needle) return 0;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t *p = haystack; *p; ++p) {
+        if (_wcsnicmp(p, needle, nlen) == 0) return 1;
+    }
+    return 0;
 }
 
 int find_nvidia_gpu_registry_target(uint16_t target_did, gpu_reg_target_t *out, char *err, size_t err_sz) {
@@ -78,7 +100,7 @@ int find_nvidia_gpu_registry_target(uint16_t target_did, gpu_reg_target_t *out, 
     for (DWORD i = 0; SetupDiEnumDeviceInfo(devs, i, &did_data); ++i) {
         wchar_t inst[256] = {0}, drv[128] = {0}, hwid[512] = {0};
         if (!SetupDiGetDeviceInstanceIdW(devs, &did_data, inst, 256, NULL)) continue;
-        if (!wcsstr(inst, L"VEN_10DE") && !wcsstr(inst, L"ven_10de")) continue;
+        if (!wcs_contains_ci(inst, L"VEN_10DE")) continue;
         if (!SetupDiGetDeviceRegistryPropertyW(devs, &did_data, SPDRP_DRIVER, NULL, (PBYTE)drv, sizeof(drv), NULL)) continue;
         SetupDiGetDeviceRegistryPropertyW(devs, &did_data, SPDRP_HARDWAREID, NULL, (PBYTE)hwid, sizeof(hwid), NULL);
 
@@ -86,7 +108,7 @@ int find_nvidia_gpu_registry_target(uint16_t target_did, gpu_reg_target_t *out, 
         const wchar_t *sub = bs ? (bs + 1) : drv;
         wchar_t dev_pat[32];
         _snwprintf(dev_pat, 32, L"DEV_%04X", target_did);
-        if (target_did != 0 && !wcsstr(inst, dev_pat) && !wcsstr(hwid, dev_pat)) continue;
+        if (target_did != 0 && !wcs_contains_ci(inst, dev_pat) && !wcs_contains_ci(hwid, dev_pat)) continue;
 
         wchar_t full_sub[256];
         _snwprintf(full_sub, 256, L"%s\\%s", DISPLAY_CLASS_REG_PATH, sub);
