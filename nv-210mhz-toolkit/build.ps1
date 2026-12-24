@@ -28,14 +28,21 @@ $targets = @(
         Name = 'ab-clean-curve.exe'
         Srcs = @('core\sha256.c', 'ab_clean_curve.c')
         Libs = @('-ladvapi32', '-lshell32', '-lm')
+    },
+    @{
+        Name = 'nv-210mhz-gui.exe'
+        Srcs = @('win32\gui_main.c')
+        ExtraFlags = @('-municode', '-Wl,--subsystem,windows')
+        Libs = @('-luser32', '-lgdi32', '-lshell32', '-lcomctl32', '-ladvapi32')
     }
 )
 
 foreach ($t in $targets) {
     $inFiles = @($t.Srcs | ForEach-Object { Join-Path $srcDir $_ })
     $outFile = Join-Path $binDir $t.Name
+    $extra   = if ($t.ContainsKey('ExtraFlags')) { $t.ExtraFlags } else { @() }
     Write-Host "Compiling $($t.Name)..."
-    & zig cc @cflags @inFiles -o $outFile @($t.Libs)
+    & zig cc @cflags @extra @inFiles -o $outFile @($t.Libs)
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $($t.Name)" }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $outFile).Hash
     $len  = (Get-Item -LiteralPath $outFile).Length

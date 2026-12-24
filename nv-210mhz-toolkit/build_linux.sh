@@ -22,7 +22,7 @@ make -B test HARDEN="$HARDEN_FLAGS"
 
 echo
 echo "=== 2. Binary Checksums ==="
-sha256sum build/nv-210mhz-fix build/ab-clean-curve
+sha256sum build/nv-210mhz-fix build/ab-clean-curve build/nv-210mhz-gui
 
 echo
 echo "=== 3. Static Analysis (GCC -fanalyzer) ==="
@@ -42,7 +42,10 @@ gcc -std=c11 -Wall -Wextra -Werror -fanalyzer -O2 \
     nv-210mhz-toolkit/src/core/sha256.c \
     nv-210mhz-toolkit/src/linux/ab_linux.c \
     -lm -o "$tmp_dir/ab-analyzer"
-echo "PASS: GCC -fanalyzer clean for nv-210mhz-fix and ab-clean-curve"
+gcc -std=c11 -Wall -Wextra -Werror -fanalyzer -O2 \
+    nv-210mhz-toolkit/src/linux/linux_gui.c \
+    -ldl -lpthread -o "$tmp_dir/gui-analyzer"
+echo "PASS: GCC -fanalyzer clean for nv-210mhz-fix, ab-clean-curve, and nv-210mhz-gui"
 
 echo
 echo "=== ALL LINUX VERIFICATION CHECKS PASSED ==="

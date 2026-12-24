@@ -34,17 +34,21 @@ $(BUILD)/mock_cli: $(SRC)/linux_main.c tests/mock_context.c $(CORE_SRCS) $(CORE_
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-all: $(BUILD)/nv-210mhz-fix $(BUILD)/ab-clean-curve
+all: $(BUILD)/nv-210mhz-fix $(BUILD)/ab-clean-curve $(BUILD)/nv-210mhz-gui
 
 $(BUILD)/nv-210mhz-fix: $(SRC)/linux_main.c $(SRC)/linux_gpu.c $(CORE_SRCS) $(CORE_HDRS) $(SRC)/linux_gpu.h $(SRC)/cli.h | $(BUILD)
 	$(COMPILE) $(filter %.c,$^) $(LDFLAGS) -ldl -o $@
 
+$(BUILD)/nv-210mhz-gui: $(SRC)/linux_gui.c | $(BUILD)
+	$(COMPILE) $< $(LDFLAGS) -ldl -lpthread -o $@
+
 install: all
 	install -Dm755 $(BUILD)/nv-210mhz-fix $(DESTDIR)$(BINDIR)/nv-210mhz-fix
 	install -Dm755 $(BUILD)/ab-clean-curve $(DESTDIR)$(BINDIR)/ab-clean-curve
+	install -Dm755 $(BUILD)/nv-210mhz-gui $(DESTDIR)$(BINDIR)/nv-210mhz-gui
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/nv-210mhz-fix $(DESTDIR)$(BINDIR)/ab-clean-curve
+	rm -f $(DESTDIR)$(BINDIR)/nv-210mhz-fix $(DESTDIR)$(BINDIR)/ab-clean-curve $(DESTDIR)$(BINDIR)/nv-210mhz-gui
 
 test: all test-core test-portable test-cli test-gpu test-profiles test-offline-parity
 

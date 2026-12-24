@@ -1,6 +1,6 @@
 # NVIDIA RTX / GTX Mobile `210 MHz` Fix
 
-[![Release v3.1.2](https://img.shields.io/github/v/release/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix?label=Download%20Release)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)
+[![Release v3.2.0](https://img.shields.io/github/v/release/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix?label=Download%20Release)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#quick-start)
 [![Platform: Linux x86_64](https://img.shields.io/badge/Platform-Linux%20x86__64-FCC624.svg)](#linux-support-x86_64)
@@ -8,9 +8,10 @@
 
 Fix for NVIDIA laptop GPUs stuck at **`210 MHz`** / **`300 MHz`** with impossible frozen wattage (**`752.7 W`**, **`624 W`**, **`~590 W`**, **`169 W`**, or `> 250 W` at idle) and **`SW Power Cap` / `PerfCap Reason: Pwr`** on modern drivers — restoring **live power telemetry, native TGP throttling, and full boost clocks** without flashing your GPU chip.
 
-> **[Download Standalone Toolkit (`v3.1.2` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no `git clone` required.
+> **[Download Standalone Toolkit (`v3.2.0` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** — no `git clone` required.
 >
-> - **New in `v3.0.0`:** Universal rewrite (`nv-210mhz-toolkit/` + `nv-210mhz-fix.exe`) — **zero OEM or architecture opt-in flags needed** across GTX 16 / RTX 20 / RTX 30 / RTX 40 Mobile, **Power Sensors Table (`0x20`) validation**, **in-memory dry-run preflight inside `diagnose`**, **`diagnose --dump-vbios`**, **`reapply`** after driver updates, auto-generated **`EMERGENCY-UNDO.cmd`**, TGP-scaled health check, per-image `PCIR`/`NPDS` checksum repair, and **GTX 1650 / 1650 Ti Mobile (`TU117`)** support.
+> - **New in `v3.2.0`:** Lightweight native C11 GUIs for **both Windows (`nv-210mhz-gui.exe`, ~103 KB Win32)** and **Linux (`nv-210mhz-gui`, ~27 KB dynamic GTK3, zero `-dev` headers required)** — inspired by walking `@leovanii` (MSI GE76 Raider 11UE) through the fix step by step. The full terminal CLIs (`nv-210mhz-fix.exe` / `nv-210mhz-fix`) remain first-class and unchanged.
+> - **Universal engine (`v3.0+`):** Zero OEM or architecture opt-in flags needed across GTX 16 / RTX 20 / RTX 30 / RTX 40 Mobile, dual-rail `MSVDD + NVVDD` telemetry on Ampere & Ada, **Power Sensors Table (`0x20`) validation**, **in-memory dry-run preflight**, **`reapply`**, auto-generated **`EMERGENCY-UNDO.cmd`**, and per-image checksum repair.
 > - **Linux (`x86_64`, native C11 port):** See **[Linux Support](#linux-support-x86_64)** and **[Linux Guide](docs/linux.md)** — read-only NVML diagnosis, verified `build-offline` payloads, reversible in-memory `apply` / `rollback` via [`nvidia-linux-vbios-vix-loader`](https://github.com/Panchovix/nvidia-linux-vbios-vix-loader) (`nvbios`, live-verified up to `130 W` on RTX 3060 Laptop with Secure Boot & SELinux enabled), and offline Afterburner profile tooling.
 > - **Dell G15 5510 CPU ThrottleStop locked after BIOS Recovery?** See the sibling **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)** repo.
 
@@ -43,8 +44,8 @@ Run **`nv-210mhz-fix.exe diagnose`** (100% read-only, no Admin rights needed) to
 
 ## Quick Start (4 Steps)
 
-1. **[Download `nv-210mhz-toolkit-v3.1.2-win64.zip`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** and extract it anywhere.
-2. Plug in your **AC power adapter** and run **`nv-210mhz-fix.exe`**.
+1. **[Download `nv-210mhz-toolkit-v3.2.0-win64.zip`](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** and extract it anywhere.
+2. Plug in your **AC power adapter** and double-click **`nv-210mhz-gui.exe`** (guided 1-click GUI) — or run **`nv-210mhz-fix.exe`** if you prefer the terminal menu / CLI.
 3. Press **`1`** (**Diagnose + Dry-Run Preflight**) to verify your GPU passes cleanly, then press **`2`** (**Apply**) to install the reversible registry override *(works on any supported OEM laptop with zero flags; arms a **60-second dead-man rollback** + boot rollback + `backups\EMERGENCY-UNDO.cmd`; on NVIDIA **`616.x+` drivers**, choose **Reboot-Apply**, perform a full Windows Restart, then press **`5`** / `confirm` within 3 minutes)*.
 4. *(Recommended)* Press **`9`** (or run **`ab-clean-curve.exe`**) for a cool **`850 mV` / `800 mV`** MSI Afterburner curve, and press **`6`** in `nv-210mhz-fix.exe` to enable the **87 °C thermal watchdog**.
 

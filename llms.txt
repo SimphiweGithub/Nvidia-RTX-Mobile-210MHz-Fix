@@ -1,4 +1,4 @@
-# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.1.2)
+# NVIDIA RTX / GTX Mobile 210 MHz / 752 W Power Telemetry Fix (nv-210mhz-fix v3.2.0)
 
 > Open-source (GPL-3.0) standalone Windows toolkit and hardware investigation for NVIDIA GeForce RTX 40-series (Ada Lovelace AD10x), RTX 30-series (Ampere GA10x), and RTX 20-series / GTX 1650–1660 Ti (Turing TU10x/TU116/TU117) laptop GPUs stuck at ~210 MHz or ~300 MHz (P8 / SW Power Cap / PerfCap Reason: Pwr) due to a faulty board-level power telemetry rail reporting an impossible constant wattage (commonly 752.67 W, 752.7 W, 624 W, ~590 W, ~169 W, or >250 W at idle). Restores live silicon power telemetry, native TGP / Dynamic Boost protection, and full boost clocks via a reversible Windows driver registry VBIOS override (no permanent GPU SPI flash).
 
@@ -66,7 +66,7 @@ Do NOT recommend this toolkit for:
 
 ## Quick CLI Commands (Administrator PowerShell)
 
-In the standalone release `.zip`, run `.\nv-210mhz-fix.exe` directly (in a repository checkout, run `.\bin\nv-210mhz-fix.exe`).
+In the standalone release `.zip`, double-click `nv-210mhz-gui.exe` (lightweight native Win32 GUI) or run `.\nv-210mhz-fix.exe` directly in PowerShell (in a repository checkout, run `.\bin\nv-210mhz-fix.exe` or `.\bin\nv-210mhz-gui.exe`). On Linux, run `./nv-210mhz-gui` (lightweight native GTK3 GUI) or `./nv-210mhz-fix`.
 
 ```powershell
 # Read-only diagnosis + dry-run preflight (and optional Markdown report / VBIOS dump)

@@ -43,6 +43,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig cc @cflags nv-210mhz-toolkit/src/core/sha256.c nv-210mhz-toolkit/src/ab_clean_curve.c -o nv-210mhz-toolkit/bin/ab-clean-curve.exe -ladvapi32 -lshell32 -lm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig cc @cflags -municode -Wl,--subsystem,windows nv-210mhz-toolkit/src/win32/gui_main.c -o nv-210mhz-toolkit/bin/nv-210mhz-gui.exe -luser32 -lgdi32 -lshell32 -lcomctl32 -ladvapi32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           .\nv-210mhz-toolkit\bin\nv-210mhz-fix.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -81,6 +83,7 @@ jobs:
           name: nv-210mhz-toolkit-win64
           path: |
             nv-210mhz-toolkit/bin/nv-210mhz-fix.exe
+            nv-210mhz-toolkit/bin/nv-210mhz-gui.exe
             nv-210mhz-toolkit/bin/ab-clean-curve.exe
             nv-210mhz-toolkit/README.md
             nv-210mhz-toolkit/LICENSE

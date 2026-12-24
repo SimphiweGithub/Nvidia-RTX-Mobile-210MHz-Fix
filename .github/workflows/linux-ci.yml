@@ -48,15 +48,15 @@ jobs:
           make -B all test-offline-parity \
             HARDEN="-fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE" \
             LDFLAGS="-pie -Wl,-z,relro,-z,now"
-          strip --strip-unneeded build/nv-210mhz-fix build/ab-clean-curve
-          ldd build/nv-210mhz-fix build/ab-clean-curve
+          strip --strip-unneeded build/nv-210mhz-fix build/ab-clean-curve build/nv-210mhz-gui
+          ldd build/nv-210mhz-fix build/ab-clean-curve build/nv-210mhz-gui
           echo "=== Required GLIBC symbol versions ==="
-          objdump -T build/nv-210mhz-fix build/ab-clean-curve | grep -oE 'GLIBC_[0-9.]+' | sort -uV
+          objdump -T build/nv-210mhz-fix build/ab-clean-curve build/nv-210mhz-gui | grep -oE 'GLIBC_[0-9.]+' | sort -uV
 
       - name: Package portable tarball and SHA-256 checksums
         run: |
           mkdir -p dist/rtx-mobile-210mhz-fix-linux-x86_64
-          cp build/nv-210mhz-fix build/ab-clean-curve dist/rtx-mobile-210mhz-fix-linux-x86_64/
+          cp build/nv-210mhz-fix build/ab-clean-curve build/nv-210mhz-gui dist/rtx-mobile-210mhz-fix-linux-x86_64/
           cp docs/linux.md docs/linux-feature-parity.md nv-210mhz-toolkit/LICENSE dist/rtx-mobile-210mhz-fix-linux-x86_64/
           tar -C dist -czf dist/rtx-mobile-210mhz-fix-linux-x86_64.tar.gz rtx-mobile-210mhz-fix-linux-x86_64
           (cd dist && sha256sum rtx-mobile-210mhz-fix-linux-x86_64.tar.gz > SHA256SUMS.txt)
