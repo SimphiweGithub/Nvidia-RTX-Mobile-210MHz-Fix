@@ -39,10 +39,14 @@ static inline int is_turing_mobile_did(uint16_t did) {
 }
 
 static inline int is_ada_mobile_did(uint16_t did) {
-    /* Ada Lovelace Mobile (AD10x: RTX 4050/4060/4070/4080/4090 Laptop GPU) */
+    /* Ada Lovelace Mobile (AD10x):
+     *   GeForce:     RTX 4050/4060/4070/4080/4090 Laptop GPU
+     *   Workstation: RTX 500/1000/2000/3000/3500/4000/5000 Ada Generation Laptop GPU */
     switch (did) {
-        case 0x2717u: case 0x2757u: case 0x27A0u: case 0x27E0u:
-        case 0x2820u: case 0x2860u: case 0x28A0u: case 0x28A1u:
+        case 0x2717u: case 0x2730u: case 0x2757u: case 0x27A0u:
+        case 0x27BAu: case 0x27BBu: case 0x27E0u:
+        case 0x2820u: case 0x2838u: case 0x2860u: case 0x28A0u: case 0x28A1u:
+        case 0x28B8u: case 0x28B9u: case 0x28BAu: case 0x28BBu:
         case 0x28E0u: case 0x28E1u:
             return 1;
         default:

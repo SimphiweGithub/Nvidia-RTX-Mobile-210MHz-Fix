@@ -47,7 +47,7 @@ int main(void) {
     assert(!strcmp(hash, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
     assert(is_ampere_mobile_did(0x2560) && !is_ampere_mobile_did(0x2600));
     assert(is_turing_mobile_did(0x2191) && is_turing_mobile_did(0x1F9D) && !is_turing_mobile_did(0x2560));
-    assert(is_ada_mobile_did(0x28A1) && is_ada_mobile_did(0x2820) && !is_ada_mobile_did(0x2560));
+    assert(is_ada_mobile_did(0x28A1) && is_ada_mobile_did(0x2820) && is_ada_mobile_did(0x2730) && is_ada_mobile_did(0x27BA) && !is_ada_mobile_did(0x2560));
     size_t n = 609792;
     uint8_t *data = malloc(n * 3);
     FILE *file = fopen("evidence/runs/nvapi-running-vbios-20261109.bin", "rb");
