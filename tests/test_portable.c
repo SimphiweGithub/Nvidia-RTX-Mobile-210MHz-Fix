@@ -12,6 +12,29 @@ static int parse(const uint8_t *data, size_t size, vbios_analysis_t *a) {
     return ok;
 }
 
+static void repair_rom_checksums(uint8_t *buf, size_t len) {
+    size_t pos = 0;
+    while (pos + 0x20u <= len) {
+        uint16_t sig = rd_u16(buf + pos);
+        if (sig != 0xAA55u && sig != 0x4E56u) break;
+        uint16_t pcir = rd_u16(buf + pos + 0x18u);
+        if (pcir >= 0x200u || pos + pcir + 0x18u > len) break;
+        size_t ilen = (size_t)rd_u16(buf + pos + pcir + 16u) * 512u;
+        for (size_t o = pos + pcir; o + 16u <= len && o < pos + pcir + 0x60u; o += 4u) {
+            if (memcmp(buf + o, "NPDE", 4) == 0) {
+                uint16_t nb = rd_u16(buf + o + 8u);
+                if (nb > 0 && pos + (size_t)nb * 512u <= len) ilen = (size_t)nb * 512u;
+                break;
+            }
+        }
+        if (ilen < 512u || pos + ilen > len) break;
+        uint32_t s = 0;
+        for (size_t k = pos; k < pos + ilen - 1u; ++k) s += buf[k];
+        buf[pos + ilen - 1u] = (uint8_t)((0x100u - (s & 0xFFu)) & 0xFFu);
+        pos += ilen;
+    }
+}
+
 int main(void) {
     int streak = 0;
     for (int i = 0; i < 4; i++) assert(!guard_triggered(&streak, 87));
@@ -120,26 +143,116 @@ int main(void) {
     free(out);
     out = NULL;
 
-    /* Ada-style dual-rail regression: both MSVDD (ch[18]) and NVVDD (ch[19]) with slope=4096 must both be detected. */
+    /* Ada-style dual-rail + reversed ch[12] + extra class-5 ch[27] full invariant test. */
     {
         uint8_t *ada_sim = malloc(n);
         assert(ada_sim);
         memcpy(ada_sim, data, n);
         vbios_analysis_t orig_a;
-        assert(parse(ada_sim, n, &orig_a) && orig_a.has_msvdd && orig_a.has_live_nvvdd);
-        uint8_t t_hs  = ada_sim[orig_a.topo_offset + 1];
-        uint8_t ch_sz = ada_sim[orig_a.topo_offset + 2];
-        size_t nv_off = orig_a.topo_offset + t_hs + (size_t)orig_a.nvvdd_ch * ch_sz;
-        /* Mutate ch[19] slope from Ampere 16384 -> Ada 4096 */
-        ada_sim[nv_off + 6] = 0x00;
-        ada_sim[nv_off + 7] = 0x10;
-        ada_sim[nv_off + 8] = 0x00;
-        ada_sim[nv_off + 9] = 0x00;
+        assert(parse(ada_sim, n, &orig_a) && orig_a.has_msvdd && orig_a.has_live_nvvdd && orig_a.has_c12_rewire);
+        uint8_t t_hs   = ada_sim[orig_a.topo_offset + 1];
+        uint8_t ch_sz  = ada_sim[orig_a.topo_offset + 2];
+        uint8_t ch_cnt = ada_sim[orig_a.topo_offset + 3];
+        uint8_t rel_sz = ada_sim[orig_a.topo_offset + 4];
+        size_t ch_base  = orig_a.topo_offset + t_hs;
+        size_t rel_base = ch_base + (size_t)ch_sz * ch_cnt;
+        /* 1) Mutate ch[19] slope from Ampere 16384 -> Ada 4096 */
+        size_t nv_off = ch_base + (size_t)orig_a.nvvdd_ch * ch_sz;
+        wr_i32(ada_sim + nv_off + 6, 4096);
+        /* 2) Reverse ch[12] relationship order: (-sub, +TGP) as on Ada */
+        const uint8_t *c12_rec = ada_sim + ch_base + (size_t)orig_a.c12_idx * ch_sz;
+        uint8_t *cr0 = ada_sim + rel_base + (size_t)c12_rec[14] * rel_sz;
+        uint8_t *cr1 = ada_sim + rel_base + (size_t)c12_rec[15] * rel_sz;
+        uint8_t tmp_rel[64];
+        assert(rel_sz <= sizeof(tmp_rel));
+        memcpy(tmp_rel, cr0, rel_sz);
+        memcpy(cr0, cr1, rel_sz);
+        memcpy(cr1, tmp_rel, rel_sz);
+        /* 3) Add an extra unreferenced class-5 channel at ch[27] (as on RTX 4050/4060) */
+        assert(ch_cnt > 27 && ada_sim[ch_base + 27u * ch_sz] == 0);
+        memcpy(ada_sim + ch_base + 27u * ch_sz, ada_sim + ch_base + 3u * ch_sz, ch_sz);
+        repair_rom_checksums(ada_sim, n);
+
         vbios_analysis_t ada_a;
         assert(parse(ada_sim, n, &ada_a));
         assert(ada_a.has_msvdd && ada_a.msvdd_ch == orig_a.msvdd_ch && ada_a.msvdd_slope == 4096);
         assert(ada_a.has_live_nvvdd && ada_a.nvvdd_ch == orig_a.nvvdd_ch && ada_a.nvvdd_slope == 4096);
+        assert(ada_a.has_c12_rewire && ada_a.c12_idx == orig_a.c12_idx);
+        assert(ada_a.sense_channel_count == orig_a.sense_channel_count + 1);
+
+        /* Patch v2 live and assert exact wired topology & all class-5 slopes == 32 */
+        uint8_t *p_v2 = NULL; size_t p_v2_len = 0; int p_live = 0;
+        assert(patch_and_relocate_vbios(ada_sim, n, 1, 125, 150, &p_v2, &p_v2_len, &ada_a, &p_live, err, sizeof(err)));
+        assert(p_live == 2 && verify_rom_image_checksums(p_v2, p_v2_len, NULL, NULL));
+        vbios_analysis_t post_v2;
+        assert(parse(p_v2, p_v2_len, &post_v2) && post_v2.already_patched == 2);
+        size_t p_ch_base  = post_v2.topo_offset + p_v2[post_v2.topo_offset + 1];
+        size_t p_rel_base = p_ch_base + (size_t)p_v2[post_v2.topo_offset + 2] * p_v2[post_v2.topo_offset + 3];
+        uint8_t p_rel_sz  = p_v2[post_v2.topo_offset + 4];
+        const uint8_t *p_c0 = p_v2 + p_ch_base + (size_t)post_v2.tgp_channel * ch_sz;
+        assert(p_c0[15] == (uint8_t)(p_c0[14] + 2));
+        const uint8_t *pr0 = p_v2 + p_rel_base + (size_t)p_c0[14] * p_rel_sz;
+        const uint8_t *pr1 = p_v2 + p_rel_base + (size_t)(p_c0[14] + 1) * p_rel_sz;
+        const uint8_t *pr2 = p_v2 + p_rel_base + (size_t)(p_c0[14] + 2) * p_rel_sz;
+        assert(pr0[1] == post_v2.const_channel && rd_i32(pr0 + 2) == 4096);
+        assert(pr1[1] == orig_a.msvdd_ch && rd_i32(pr1 + 2) == 5120);
+        assert(pr2[1] == orig_a.nvvdd_ch && rd_i32(pr2 + 2) == 6144);
+        assert(rd_i32(p_v2 + p_ch_base + 3u * ch_sz + 6) == 32);
+        assert(rd_i32(p_v2 + p_ch_base + 5u * ch_sz + 6) == 32);
+        assert(rd_i32(p_v2 + p_ch_base + 27u * ch_sz + 6) == 32);
+        free(p_v2);
+
+        /* Patch v1 static fallback and assert reversed ch[12] gets BOTH weights +4096 */
+        uint8_t *p_v1 = NULL; size_t p_v1_len = 0;
+        assert(patch_and_relocate_vbios(ada_sim, n, 0, 125, 150, &p_v1, &p_v1_len, &ada_a, &p_live, err, sizeof(err)));
+        assert(p_live == 0 && verify_rom_image_checksums(p_v1, p_v1_len, NULL, NULL));
+        vbios_analysis_t post_v1;
+        assert(parse(p_v1, p_v1_len, &post_v1) && post_v1.already_patched == 1);
+        size_t v1_ch_base  = post_v1.topo_offset + p_v1[post_v1.topo_offset + 1];
+        size_t v1_rel_base = v1_ch_base + (size_t)p_v1[post_v1.topo_offset + 2] * p_v1[post_v1.topo_offset + 3];
+        uint8_t v1_rel_sz  = p_v1[post_v1.topo_offset + 4];
+        const uint8_t *v1_c12 = p_v1 + v1_ch_base + (size_t)orig_a.c12_idx * ch_sz;
+        const uint8_t *vr0 = p_v1 + v1_rel_base + (size_t)v1_c12[14] * v1_rel_sz;
+        const uint8_t *vr1 = p_v1 + v1_rel_base + (size_t)v1_c12[15] * v1_rel_sz;
+        assert(vr0[1] == orig_a.c12_mem_sense && rd_i32(vr0 + 2) == 4096);
+        assert(vr1[1] == orig_a.const_channel && rd_i32(vr1 + 2) == 4096);
+        assert(rd_i32(p_v1 + v1_ch_base + 27u * ch_sz + 6) == 32);
+        free(p_v1);
         free(ada_sim);
+    }
+
+    /* Turing single-rail regression: ch[18] disabled, ch[19] slope=4096 -> promoted to NVVDD at 1.60x (6554). */
+    {
+        uint8_t *tur_sim = malloc(n);
+        assert(tur_sim);
+        memcpy(tur_sim, data, n);
+        vbios_analysis_t orig_a;
+        assert(parse(tur_sim, n, &orig_a));
+        uint8_t t_hs   = tur_sim[orig_a.topo_offset + 1];
+        uint8_t ch_sz  = tur_sim[orig_a.topo_offset + 2];
+        size_t ch_base = orig_a.topo_offset + t_hs;
+        tur_sim[ch_base + (size_t)orig_a.msvdd_ch * ch_sz] = 0; /* disable MSVDD */
+        wr_i32(tur_sim + ch_base + (size_t)orig_a.nvvdd_ch * ch_sz + 6, 4096);
+        repair_rom_checksums(tur_sim, n);
+        vbios_analysis_t tur_a;
+        assert(parse(tur_sim, n, &tur_a));
+        assert(!tur_a.has_msvdd && tur_a.has_live_nvvdd && tur_a.nvvdd_ch == orig_a.nvvdd_ch);
+        uint8_t *p_tur = NULL; size_t p_tur_len = 0; int p_live = 0;
+        assert(patch_and_relocate_vbios(tur_sim, n, 1, 125, 150, &p_tur, &p_tur_len, &tur_a, &p_live, err, sizeof(err)));
+        assert(p_live >= 1 && verify_rom_image_checksums(p_tur, p_tur_len, NULL, NULL));
+        vbios_analysis_t post_t;
+        assert(parse(p_tur, p_tur_len, &post_t) && post_t.already_patched == 2);
+        size_t pt_ch_base  = post_t.topo_offset + p_tur[post_t.topo_offset + 1];
+        size_t pt_rel_base = pt_ch_base + (size_t)p_tur[post_t.topo_offset + 2] * p_tur[post_t.topo_offset + 3];
+        uint8_t pt_rel_sz  = p_tur[post_t.topo_offset + 4];
+        const uint8_t *pt_c0 = p_tur + pt_ch_base + (size_t)post_t.tgp_channel * ch_sz;
+        assert(pt_c0[15] == (uint8_t)(pt_c0[14] + 1));
+        const uint8_t *tr0 = p_tur + pt_rel_base + (size_t)pt_c0[14] * pt_rel_sz;
+        const uint8_t *tr1 = p_tur + pt_rel_base + (size_t)(pt_c0[14] + 1) * pt_rel_sz;
+        assert(tr0[1] == post_t.const_channel && rd_i32(tr0 + 2) == 4096);
+        assert(tr1[1] == orig_a.nvvdd_ch && rd_i32(tr1 + 2) == 6554);
+        free(p_tur);
+        free(tur_sim);
     }
 
     /* Unstripped / oversized / truncated payloads must fail GSP check. */

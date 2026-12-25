@@ -163,12 +163,13 @@ int patch_and_relocate_vbios(
         c0[15] = const_rel;
     }
 
-    /* 2. Rewire derived C12 if present and not kept live by v2.1: C12 = mem_sense + const_channel */
+    /* 2. Rewire derived C12 if present and not kept live by v2.1: C12 = +1.00*mem_sense + 1.00*const_channel */
     if (out_info->has_c12_rewire && !skip_c12_rewire) {
         uint8_t *c12 = work + ch_base + (size_t)out_info->c12_idx * ch_sz;
         uint8_t *r0  = work + rel_base + (size_t)c12[14] * rel_sz;
         uint8_t *r1  = work + rel_base + (size_t)c12[15] * rel_sz;
         r0[1] = out_info->c12_mem_sense;
+        wr_i32(r0 + 2, 4096);
         r1[1] = out_info->const_channel;
         wr_i32(r1 + 2, 4096);
     }

@@ -30,7 +30,7 @@ test-cli: $(BUILD)/mock_cli
 $(BUILD)/mock_cli: $(SRC)/linux_main.c tests/mock_context.c $(CORE_SRCS) $(CORE_HDRS) $(SRC)/linux_gpu.h $(SRC)/cli.h | $(BUILD)
 	$(COMPILE) -DDELL_NV_TEST_MODE $(filter %.c,$^) $(LDFLAGS) -o $@
 
-.PHONY: all test test-gpu test-offline-parity test-live install uninstall
+.PHONY: all test test-gpu test-offline-parity test-gui-contract test-live install uninstall
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
@@ -50,7 +50,10 @@ install: all
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/nv-210mhz-fix $(DESTDIR)$(BINDIR)/ab-clean-curve $(DESTDIR)$(BINDIR)/nv-210mhz-gui
 
-test: all test-core test-portable test-cli test-gpu test-profiles test-offline-parity
+test: all test-core test-portable test-cli test-gui-contract test-gpu test-profiles test-offline-parity
+
+test-gui-contract: $(BUILD)/mock_cli
+	python3 tests/test_gui_contract.py $<
 
 .PHONY: test-core
 test-core: $(BUILD)/test_core

@@ -266,7 +266,8 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         return 0;
     }
 
-    /* Check if C12 (or another class-2 channel referencing TGP channel +4096 and a sum channel -4096) exists */
+    /* Check if C12 (or another class-2 channel referencing TGP channel +4096 and a sum channel -4096,
+     * in either relationship order — Ampere uses (+TGP, -sub) while Ada uses (-sub, +TGP)) exists */
     for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
         const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
         if (ch == out->tgp_channel || rec[0] != 2) continue;
@@ -274,9 +275,17 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         if ((uint8_t)(rf + 1u) != rl || rl >= rel_cnt) continue;
         const uint8_t *r0 = rom + rel_base + (size_t)rf * rel_sz;
         const uint8_t *r1 = rom + rel_base + (size_t)rl * rel_sz;
-        if (r0[0] == 1 && r1[0] == 1 && r0[1] == out->tgp_channel && rd_i32(r0 + 2) == 4096 &&
+        if (r0[0] != 1 || r1[0] != 1) continue;
+        uint8_t sub_ch = 0xFFu;
+        if (r0[1] == out->tgp_channel && rd_i32(r0 + 2) == 4096 &&
             r1[1] < ch_cnt && rd_i32(r1 + 2) == -4096) {
-            const uint8_t *sub = rom + ch_base + (size_t)r1[1] * ch_sz;
+            sub_ch = r1[1];
+        } else if (r1[1] == out->tgp_channel && rd_i32(r1 + 2) == 4096 &&
+                   r0[1] < ch_cnt && rd_i32(r0 + 2) == -4096) {
+            sub_ch = r0[1];
+        }
+        if (sub_ch != 0xFFu) {
+            const uint8_t *sub = rom + ch_base + (size_t)sub_ch * ch_sz;
             if (sub[0] == 2 && sub[14] <= sub[15] && sub[15] < rel_cnt) {
                 for (uint8_t sr = sub[14]; sr <= sub[15]; ++sr) {
                     const uint8_t *srel = rom + rel_base + (size_t)sr * rel_sz;
@@ -285,7 +294,7 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
                         out->has_c12_rewire = 1;
                         out->c12_idx        = ch;
                         out->c12_mem_sense  = srel[1];
-                        out->c12_sub_ch     = r1[1];
+                        out->c12_sub_ch     = sub_ch;
                         break;
                     }
                 }
