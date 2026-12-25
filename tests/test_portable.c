@@ -255,6 +255,35 @@ int main(void) {
         free(tur_sim);
     }
 
+    /* Vix Editor compatibility: raised Power Policy TGP limits + already-stripped EFI GOP input must be preserved. */
+    {
+        size_t stripped_len = n - 93184u;
+        uint8_t *vix_sim = malloc(stripped_len);
+        assert(vix_sim);
+        memcpy(vix_sim, data, 65024u);
+        memcpy(vix_sim + 65024u, data + 65024u + 93184u, stripped_len - 65024u);
+        vbios_analysis_t va;
+        assert(parse(vix_sim, stripped_len, &va) && va.efi_gap == 0);
+        uint8_t b_hs = vix_sim[va.budget_offset + 1];
+        uint8_t b_rs = vix_sim[va.budget_offset + 2];
+        size_t tgp_off = va.budget_offset + b_hs + (size_t)va.tgp_row * b_rs;
+        /* Simulate Vix Editor raising TGP rated=140W, max=165W */
+        wr_u32(vix_sim + tgp_off + 6, 140000u);
+        wr_u32(vix_sim + tgp_off + 10, 165000u);
+        repair_rom_checksums(vix_sim, stripped_len);
+
+        uint8_t *p_vix = NULL; size_t p_vix_len = 0; int p_live = 0;
+        assert(patch_and_relocate_vbios(vix_sim, stripped_len, 1, 125, 130, &p_vix, &p_vix_len, &va, &p_live, err, sizeof(err)));
+        assert(p_vix && p_vix_len == stripped_len && p_live == 2);
+        assert(verify_rom_image_checksums(p_vix, p_vix_len, NULL, NULL));
+        assert(verify_gsp_override_payload(p_vix, p_vix_len, 0x10de, 0x2520, &legacy_off, err, sizeof(err)));
+        vbios_analysis_t post_vix;
+        assert(parse(p_vix, p_vix_len, &post_vix) && post_vix.already_patched == 2);
+        assert(post_vix.tgp_rated_mw == 140000u && post_vix.tgp_max_mw == 165000u);
+        free(p_vix);
+        free(vix_sim);
+    }
+
     /* Unstripped / oversized / truncated payloads must fail GSP check. */
     assert(!verify_gsp_override_payload(data, n, 0x10de, 0x2520, &legacy_off, err, sizeof(err)));
     assert(!verify_gsp_override_payload(data, 0x100, 0x10de, 0x2520, &legacy_off, err, sizeof(err)));

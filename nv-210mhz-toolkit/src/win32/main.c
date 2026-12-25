@@ -459,6 +459,13 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
         free_live_context(&ctx);
         return 1;
     }
+    if (!verify_rom_image_checksums(patched, patched_len, NULL, NULL) ||
+        !verify_gsp_override_payload(patched, patched_len, ctx.pci_vid, ctx.pci_did, NULL, err, sizeof(err))) {
+        fprintf(stderr, "ERROR: Post-patch verification failed: %s\n", err[0] ? err : "checksum mismatch");
+        free(patched);
+        free_live_context(&ctx);
+        return 1;
+    }
 
     char patched_sha[65];
     sha256_hex(patched, patched_len, patched_sha);
@@ -532,14 +539,7 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
     if (reboot_apply) {
         free(patched);
         free_live_context(&ctx);
-        if (no_prompt) {
-        mark_confirm_pending(exe_path);
-        printf("\nCONFIRMATION PENDING (120-second dead-man rollback timer armed).\n");
-        printf("Click 'Confirm Fix' in the GUI or run 'nv-210mhz-fix.exe confirm' to keep the fix.\n");
-        return 0;
-    }
-
-    printf("\n=================================================================\n");
+        printf("\n=================================================================\n");
         printf(" REBOOT-APPLY STAGED (3-minute post-boot auto-rollback armed!)\n");
         printf("=================================================================\n");
         printf(" 1. Perform a full Windows RESTART now (Start -> Restart).\n");
