@@ -198,15 +198,19 @@ static void get_pending_confirm_flag_path(const wchar_t *exe_path, wchar_t *out,
     _snwprintf(out, cap, L"%s\\backups\\reboot-confirm.pending", base);
 }
 
+void mark_confirm_pending(const wchar_t *exe_path) {
+    wchar_t flag_path[MAX_PATH];
+    get_pending_confirm_flag_path(exe_path, flag_path, MAX_PATH);
+    const char marker[] = "pending-confirm\r\n";
+    write_file_bytes_w(flag_path, marker, sizeof(marker) - 1);
+}
+
 int create_reboot_rollback_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz) {
     clear_rollback_tasks();
     if (!register_scheduled_task_xml_ex(TASK_ROLLBACK_BOOT, exe_path, L"rollback --auto", NULL, L"PT3M", err_out, err_out_sz)) {
         return 0;
     }
-    wchar_t flag_path[MAX_PATH];
-    get_pending_confirm_flag_path(exe_path, flag_path, MAX_PATH);
-    const char marker[] = "pending-reboot-confirm\r\n";
-    write_file_bytes_w(flag_path, marker, sizeof(marker) - 1);
+    mark_confirm_pending(exe_path);
     return 1;
 }
 

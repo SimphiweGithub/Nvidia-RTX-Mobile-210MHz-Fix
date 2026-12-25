@@ -1,6 +1,6 @@
-# NVIDIA Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit (`v3.2.1`)
+# NVIDIA Mobile `210 MHz` Power-Cap Workaround & Clean Undervolt Curve Kit (`v3.2.2`)
 
-> **[Download Latest Release (`v3.2.1` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** • Sibling fix: **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)**
+> **[Download Latest Release (`v3.2.2` Windows `.zip` + Linux `.tar.gz`)](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/releases/latest)** • Sibling fix: **[Dell G15 5510 CPU Undervolt Unlock](https://github.com/SimphiweGithub/Dell-G15-5510-CPU-Undervolt-Unlock)**
 
 Standalone Windows executables and modular C11 source tools (`src/core/` + `src/win32/`) for **NVIDIA laptop GPUs** (Dell, Alienware, ASUS, MSI, HP, Lenovo, Tongfang/Avell/Monster, Clevo, etc.) stuck at **`210 MHz` / `300 MHz` (`SW Power Cap: Active`)** on modern NVIDIA drivers due to frozen implausible board-power telemetry (e.g., `~752.67 W`, `624 W`, `~590 W`, or `~169 W` at idle).
 

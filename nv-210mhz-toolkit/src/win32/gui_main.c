@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GUI_VERSION      L"v3.2.1"
+#define GUI_VERSION      L"v3.2.2"
 #define APP_TITLE        L"NVIDIA Mobile 210 MHz Fix"
 
 #define WM_APP_LOG_LINE  (WM_APP + 10)
@@ -403,8 +403,8 @@ static void sync_ui(void) {
                 SetWindowTextW(h_pri, L"Confirm Fix");
                 wcscpy(g_action_title, L"Verify readings and lock in your fix");
                 wcscpy(g_action_desc,
-                    L"Your GPU is reporting live power and normal boost clocks. Click Confirm Fix to disarm "
-                    L"the 3-minute auto-undo timer so the fix stays active permanently across reboots.");
+                    L"Your GPU is reporting live power and normal boost clocks. Click Confirm Fix now to disarm "
+                    L"the dead-man auto-undo timer so the fix stays active permanently across reboots.");
                 break;
             case WIZ_FIXED:
                 SetWindowTextW(h_pri, L"Undo Fix");
@@ -677,7 +677,7 @@ static void paint_window(HDC hdc, RECT rc) {
             switch (g_state) {
             case WIZ_BROKEN:  st_text = L"210 MHz power bug detected"; dot = COL_DOT_ERR; break;
             case WIZ_RESTART: st_text = L"Staged - restart laptop to apply"; dot = COL_DOT_WARN; break;
-            case WIZ_CONFIRM: st_text = L"Active - confirm within 3 minutes"; dot = COL_DOT_WARN; break;
+            case WIZ_CONFIRM: st_text = L"Active - click Confirm Fix to lock in"; dot = COL_DOT_WARN; break;
             case WIZ_FIXED:   st_text = L"Fix active and confirmed"; dot = COL_DOT_OK; break;
             case WIZ_HEALTHY: st_text = L"Healthy (no power cap)"; dot = COL_DOT_OK; break;
             default:          st_text = L"No supported GPU found"; dot = COL_DOT_IDLE; break;
@@ -904,7 +904,7 @@ static void handle_primary_click(void) {
     if (g_state == WIZ_BROKEN) {
         if (!ensure_admin_or_relaunch()) return;
         if (g_gpu.driver_major >= 616) run_cli_task(L"apply --reboot-apply", 3);
-        else run_cli_task(L"apply", 3);
+        else run_cli_task(L"apply --no-prompt", 3);
     } else if (g_state == WIZ_RESTART) {
         if (MessageBoxW(g_hwnd,
             L"Restart your laptop now? Save open work first.\n\n"
@@ -1091,7 +1091,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_BTN_REAPPLY) {
             if (g_demo_mode) MessageBoxW(hwnd, L"[Demo] Re-applies saved fix after a driver update.", APP_TITLE, MB_OK);
             else if (ensure_admin_or_relaunch()) {
-                run_cli_task(g_gpu.driver_major >= 616 ? L"reapply --reboot-apply" : L"reapply", 3);
+                run_cli_task(g_gpu.driver_major >= 616 ? L"reapply --reboot-apply" : L"reapply --no-prompt", 3);
             }
         } else if (id == ID_BTN_ROLLBACK) {
             if (g_demo_mode) { apply_demo_state(WIZ_BROKEN); g_tab = TAB_FIX; sync_ui(); }

@@ -10,6 +10,7 @@ extern const wchar_t *TASK_THERMAL_GUARD;
 void delete_scheduled_task_quiet(const wchar_t *task_name);
 int create_rollback_tasks(const wchar_t *exe_path, char *err_out, size_t err_out_sz);
 int create_reboot_rollback_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz);
+void mark_confirm_pending(const wchar_t *exe_path);
 void clear_rollback_tasks(void);
 
 int enable_thermal_guard_task(const wchar_t *exe_path, char *err_out, size_t err_out_sz);

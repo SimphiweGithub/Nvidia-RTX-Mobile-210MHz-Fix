@@ -4,7 +4,7 @@
 #include "../core/vbios.h"
 #include "../core/sha256.h"
 
-#define TOOL_VERSION "v3.2.1"
+#define TOOL_VERSION "v3.2.2"
 
 static void sanitize_ver_component(const char *in, char *out, size_t out_sz) {
     size_t pos = 0;
@@ -412,7 +412,7 @@ static int cmd_confirm(void) {
     return 0;
 }
 
-static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply) {
+static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -532,7 +532,14 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
     if (reboot_apply) {
         free(patched);
         free_live_context(&ctx);
-        printf("\n=================================================================\n");
+        if (no_prompt) {
+        mark_confirm_pending(exe_path);
+        printf("\nCONFIRMATION PENDING (120-second dead-man rollback timer armed).\n");
+        printf("Click 'Confirm Fix' in the GUI or run 'nv-210mhz-fix.exe confirm' to keep the fix.\n");
+        return 0;
+    }
+
+    printf("\n=================================================================\n");
         printf(" REBOOT-APPLY STAGED (3-minute post-boot auto-rollback armed!)\n");
         printf("=================================================================\n");
         printf(" 1. Perform a full Windows RESTART now (Start -> Restart).\n");
@@ -598,6 +605,13 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
         return 1;
     }
 
+    if (no_prompt) {
+        mark_confirm_pending(exe_path);
+        printf("\nCONFIRMATION PENDING (120-second dead-man rollback timer armed).\n");
+        printf("Click 'Confirm Fix' in the GUI or run 'nv-210mhz-fix.exe confirm' to keep the fix.\n");
+        return 0;
+    }
+
     printf("\n=================================================================\n");
     printf(" CONFIRMATION REQUIRED (Dead-man timer armed!)\n");
     printf(" Type YES and press Enter within 60 seconds to keep the fix.\n");
@@ -640,7 +654,7 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
     }
 }
 
-static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply) {
+static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -702,12 +716,21 @@ static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int re
         reboot_apply = 1;
     }
     free_live_context(&ctx);
-    return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply);
+    return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
 }
 
 static int cmd_guard_loop(void) {
     nvml_api_t nvml;
-    if (!load_nvml(&nvml) || !nvml.get_temp) return 1;
+    int loaded = 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (load_nvml(&nvml)) {
+            if (nvml.get_temp) { loaded = 1; break; }
+            if (nvml.shutdown) nvml.shutdown();
+            FreeLibrary(nvml.mod);
+        }
+        Sleep(5000);
+    }
+    if (!loaded) return 1;
 
     wchar_t exe_dir[MAX_PATH], log_path[MAX_PATH];
     get_exe_dir_w(exe_dir, MAX_PATH);
@@ -801,9 +824,10 @@ static int is_compat_opt_in_flag(const wchar_t *arg) {
 
 static int parse_apply_flags(
     int argc, wchar_t **argv,
-    int *out_reboot, int *out_static_6w, int *out_msvdd_pct, int *out_nvvdd_pct
+    int *out_reboot, int *out_no_prompt, int *out_static_6w, int *out_msvdd_pct, int *out_nvvdd_pct
 ) {
     *out_reboot = 0;
+    *out_no_prompt = 0;
     *out_static_6w = 0;
     *out_msvdd_pct = 125;
     *out_nvvdd_pct = 150;
@@ -812,6 +836,8 @@ static int parse_apply_flags(
             /* Universal mobile gate in v3.0: kept as silent backwards-compatible aliases */
         } else if (_wcsicmp(argv[i], L"--reboot-apply") == 0) {
             *out_reboot = 1;
+        } else if (_wcsicmp(argv[i], L"--no-prompt") == 0) {
+            *out_no_prompt = 1;
         } else if (_wcsicmp(argv[i], L"--static-6w") == 0) {
             *out_static_6w = 1;
         } else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
@@ -865,16 +891,16 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(argv[1], L"check-reapply") == 0) return cmd_check_reapply();
         if (_wcsicmp(argv[1], L"confirm") == 0) return cmd_confirm();
         if (_wcsicmp(argv[1], L"apply") == 0 || _wcsicmp(argv[1], L"reapply") == 0) {
-            int reboot_apply = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
-            int prc = parse_apply_flags(argc, argv, &reboot_apply, &force_static_6w, &msvdd_pct, &nvvdd_pct);
+            int reboot_apply = 0, no_prompt = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+            int prc = parse_apply_flags(argc, argv, &reboot_apply, &no_prompt, &force_static_6w, &msvdd_pct, &nvvdd_pct);
             if (prc <= 0) {
                 if (prc < 0) print_usage();
                 return 1;
             }
             if (_wcsicmp(argv[1], L"reapply") == 0) {
-                return cmd_reapply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply);
+                return cmd_reapply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
             }
-            return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply);
+            return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -968,9 +994,9 @@ int wmain(int argc, wchar_t **argv) {
                     printf("Elevation declined or failed.\n");
                 }
             } else if (is_reapply) {
-                cmd_reapply(force_static_6w, 125, 150, reboot_apply);
+                cmd_reapply(force_static_6w, 125, 150, reboot_apply, 0);
             } else {
-                cmd_apply(force_static_6w, 125, 150, reboot_apply);
+                cmd_apply(force_static_6w, 125, 150, reboot_apply, 0);
             }
         } else if (c == '4' || c == '5' || c == '6' || c == '7') {
             if (!is_running_as_admin()) {
