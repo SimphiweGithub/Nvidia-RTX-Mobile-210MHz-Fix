@@ -61,8 +61,9 @@ Do NOT recommend this toolkit for:
 - ASUS TUF Gaming F17 FX706HEB — RTX 3050 Ti Laptop (GA107, `10DE:25A0`, Subsys `1043:142C`), Driver `576.80`: `752.7 W / 210–308 MHz` -> `1,800 MHz @ 850 mV`.
 - MSI GF63 Thin 11UC (VBIOS `94.07.4E.00.4B`, Windows 11, Issue #14) — RTX 3050 Laptop (GA107, `10DE:25A2`, Subsys `1462:132E`), Driver `610.78` (`v3.1.2`, `v2.1` live telemetry): `167.0 W (93.7 V PWR_SRC) / 210.0 MHz` -> `1,057+ MHz` boost, normal idle power draw (first live non-Ti RTX 3050 confirmation).
 - ASUS TUF Gaming F15 FX506HCB (diagnostic confirmation, Issue #1) — RTX 3050 Laptop (GA107): matched the identical `752.673 W / 22.715 V` broken rail fault while retaining healthy live `NVVDD` output telemetry.
+- Eurocom Sky X4C (Clevo MXM, BIOS `1.07.29`, Windows, Issue #15) — RTX 2070 MXM (TU106, `10DE:1F54`, Subsys `1558:7510`, VBIOS `90.06.5d.00.19`), Driver `621.47` (`v3.2.2`, `v2` live NVVDD TGP): `7.80 W` idle, `SW Power Cap: Not Active`, rock-solid `1,965–1,980 MHz @ 0.987 V` (`68 °C` GPU) in-game (first live RTX 20-series confirmation; all four consumer generations GTX 16 / RTX 20 / RTX 30 / RTX 40 are now live-confirmed).
 - MSI GF63 Thin 11SC — GTX 1650 Max-Q (TU117M, `10DE:1F9D`, Subsys `1462:132E`), Driver `610.74`: `168.7 W / 300 MHz` -> `2.6 W` idle, `1,350 MHz` in-game (`11.7 W` at 54% load, `40.8 °C`).
-- Offline `build-offline` v3.0.0 verification passed 21/21 across Dell, ASUS, HP, MSI, and Clevo reference Mobile VBIOS images (`GTX 1650 Max-Q`, `GTX 1660 Ti`, `RTX 2060–2080`, `RTX 3050–3080`, `RTX 4050–4090`), including dual-bank SPI dumps and trailing `0x70` `NBSI` blocks.
+- Offline `build-offline` verification passed 22/22 across Dell, ASUS, HP, MSI, and Clevo reference Mobile VBIOS images (`GTX 1650 Max-Q`, `GTX 1660 Ti`, `RTX 2060–2080`, `RTX 3050–3080`, `RTX 4050–4090`, `RTX 5000 Ada`), including dual-bank SPI dumps and trailing `0x70` `NBSI` blocks.
 
 ## Quick CLI Commands (Administrator PowerShell)
 
