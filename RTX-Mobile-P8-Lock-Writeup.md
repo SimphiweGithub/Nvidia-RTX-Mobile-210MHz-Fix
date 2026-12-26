@@ -41,6 +41,8 @@ The driver receives a **frozen, physically impossible ~752.67 W** value (see "De
 
 Prior tests found no improvement after stopping AWCC or a power-drain reset, and the symptom was also reproduced on Linux. The user confirmed the reset included disconnecting the internal battery. Low observed temperatures make thermal throttling a weaker explanation. A defect in the GPU power telemetry circuit remains a plausible hypothesis, not a confirmed diagnosis.
 
+**Community Hardware Confirmation (Dec 2026 — [Discussion #16](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/discussions/16)):** A board-level repair technician in Bogotá, Colombia diagnosed a 752 W / 210 MHz laptop (140 W max TGP) and traced the fault directly to the **`NCP45495`** power-telemetry monitor IC (the laptop counterpart to the desktop `NCP45491` previously suspected). Physically replacing the **`NCP45495`** IC permanently restored normal wattage readings, temperatures, and full boost clocks without any software workaround (verified under a 10-minute Heaven stress test). While other affected boards may still involve a drifted shunt resistor or adjacent trace/EC path, this provides the first confirmed component-level hardware repair matching the 752 W / 210 MHz signature.
+
 ## Definitive Diagnostic: `nvidia-smi -q -d PERFORMANCE,POWER`
 
 **This should be step one for anyone with this symptom** — one read-only command distinguishes every competing theory. `nvidia-smi.exe` ships with the driver (`C:\Windows\System32`), no admin needed:

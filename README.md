@@ -178,8 +178,8 @@ Full setup, Secure Boot MOK signing, DNF5/apt/pacman update hooks, and benchmark
 
 ## FAQ
 
-**How does this fix `752.67 W` / `624 W` / `590 W` / `NCP45491` power rail faults?**
-Laptops affected by this bug have an open/drifted external current-sense shunt resistor or faulty power-monitor (`NCP45491` / `INA3221` / `class-5`) channel pinning `8-Pin #1` / `MVDDC` / `PWR_SRC` to an impossible constant value. Instead of letting that broken reading choke `Board Power (C0)` against TGP (`SW Power Cap: Active`), `nv-210mhz-fix.exe` scales the broken `class-5` slopes (`4096 -> 32`) and rewires `Board Power` onto the GPU's verified on-die/VRM `MSVDD` + `NVVDD` rails.
+**How does this fix `752.67 W` / `624 W` / `590 W` / `NCP45491` / `NCP45495` power rail faults?**
+Laptops affected by this bug have an open/drifted external current-sense shunt resistor or faulty power-monitor (`NCP45495` / `NCP45491` / `INA3221` / `class-5`) channel pinning `8-Pin #1` / `MVDDC` / `PWR_SRC` to an impossible constant value. *(A board-level repair technician independently confirmed replacing the **`NCP45495`** telemetry IC permanently resolves the 752 W / 210 MHz hardware fault — see [Discussion #16](https://github.com/SimphiweGithub/Nvidia-RTX-Mobile-210MHz-Fix/discussions/16).)* Instead of letting that broken reading choke `Board Power (C0)` against TGP (`SW Power Cap: Active`), `nv-210mhz-fix.exe` scales the broken `class-5` slopes (`4096 -> 32`) and rewires `Board Power` onto the GPU's verified on-die/VRM `MSVDD` + `NVVDD` rails.
 
 **Will this void hardware warranty or permanently modify my VBIOS?**
 No hardware SPI flashing occurs. It only sets a Windows registry `REG_BINARY vbios` value inside your NVIDIA display driver key. Running `rollback`, double-clicking `backups\EMERGENCY-UNDO.cmd`, or cleanly reinstalling drivers removes it completely.
