@@ -555,6 +555,7 @@ static int cmd_build_offline(const char *input, const char *output, int fixed, i
                              used_live == 1 ? "v2 Live NVVDD TGP" : "v1 Static-6W Fallback";
     printf("Input  : %zu bytes (SHA-256: %s)\n", n, hash);
     printf("PCI Vendor:Device   : %04X:%04X (%s)\n", a.pci_vendor, a.pci_device,
+           is_blackwell_mobile_did(a.pci_device) ? "Blackwell" :
            is_ada_mobile_did(a.pci_device) ? "Ada" :
            is_ampere_mobile_did(a.pci_device) ? "Ampere" :
            is_turing_mobile_did(a.pci_device) ? "Turing" : "unsupported");

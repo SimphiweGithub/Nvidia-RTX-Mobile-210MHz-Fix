@@ -8,7 +8,7 @@ static int read_rom_image_len(const uint8_t *buf, size_t limit, size_t pos, size
     uint16_t sig = rd_u16(buf + pos);
     if (sig != 0xAA55u && sig != 0x4E56u) return 0;
     uint16_t pcir_rel = rd_u16(buf + pos + 0x18u);
-    if (pcir_rel >= 0x200u || pos + (size_t)pcir_rel + 0x18u > limit) return 0;
+    if (pos + (size_t)pcir_rel + 0x18u > limit) return 0;
     if (memcmp(buf + pos + pcir_rel, "PCIR", 4) != 0 &&
         memcmp(buf + pos + pcir_rel, "NPDS", 4) != 0) {
         return 0;
@@ -277,10 +277,11 @@ int patch_and_relocate_vbios(
         return 1;
     }
 
-    if (final_len > MAX_REG_VBIOS_SIZE) {
+    uint32_t max_payload = max_reg_vbios_size_for_did(out_info->pci_device);
+    if (final_len > max_payload) {
         free(rel);
-        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds 512 KiB (%u) limit",
-                 final_len, MAX_REG_VBIOS_SIZE);
+        snprintf(err, err_sz, "Relocated VBIOS (%zu bytes) exceeds %u KiB (%u) limit",
+                 final_len, max_payload / 1024u, max_payload);
         return 0;
     }
 
@@ -337,10 +338,11 @@ int verify_gsp_override_payload(
     char *err, size_t err_sz
 ) {
     if (out_legacy_offset) *out_legacy_offset = 0;
-    if (!data || size < 0x200u || size > MAX_REG_VBIOS_SIZE) {
+    uint32_t max_payload = max_reg_vbios_size_for_did(expected_did);
+    if (!data || size < 0x200u || size > max_payload) {
         if (err && err_sz) {
             snprintf(err, err_sz, "Payload size %zu bytes outside 512 B..%u B GSP limit",
-                     size, MAX_REG_VBIOS_SIZE);
+                     size, max_payload);
         }
         return 0;
     }

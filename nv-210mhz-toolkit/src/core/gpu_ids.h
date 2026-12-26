@@ -7,14 +7,16 @@
 #define SUBSYS_VENDOR_DELL   0x1028u
 #define AMPERE_DEV_MIN       0x2410u
 #define AMPERE_DEV_MAX       0x25FFu
-#define MAX_REG_VBIOS_SIZE   0x80000u  /* 512 KiB hard driver/GSP registry buffer cap (Turing/Ampere/Ada) */
-#define NVAPI_VBIOS_MAX_BUF  0xFA000u  /* Max buffer size accepted by NvAPI_GPU_GetVBIOSImage */
+#define MAX_REG_VBIOS_SIZE           0x80000u   /* 512 KiB hard driver/GSP registry buffer cap (Turing/Ampere/Ada) */
+#define MAX_REG_VBIOS_SIZE_BLACKWELL 0x400000u  /* 4 MiB GSP registry buffer cap (Blackwell GB20x) */
+#define NVAPI_VBIOS_MAX_BUF          0xFA000u   /* Max buffer size accepted by NvAPI_GPU_GetVBIOSImage */
 
 typedef enum {
     GPU_FAMILY_UNKNOWN = 0,
     GPU_FAMILY_TURING_MOBILE,
     GPU_FAMILY_AMPERE_MOBILE,
-    GPU_FAMILY_ADA_MOBILE
+    GPU_FAMILY_ADA_MOBILE,
+    GPU_FAMILY_BLACKWELL_MOBILE
 } gpu_family_t;
 
 static inline int is_ampere_mobile_did(uint16_t did) {
@@ -54,20 +56,42 @@ static inline int is_ada_mobile_did(uint16_t did) {
     }
 }
 
+static inline int is_blackwell_mobile_did(uint16_t did) {
+    /* Blackwell Mobile (GB20x):
+     *   GeForce:     RTX 5050/5060/5070/5070 Ti/5080/5090 Laptop GPU
+     *   Workstation: RTX PRO 500/1000/2000/3000/4000/5000 Blackwell Laptop GPU */
+    switch (did) {
+        case 0x2C18u: case 0x2C19u: case 0x2C38u: case 0x2C39u:
+        case 0x2C58u: case 0x2C59u: case 0x2D18u: case 0x2D19u:
+        case 0x2D39u: case 0x2D58u: case 0x2D59u: case 0x2D98u:
+        case 0x2DB8u: case 0x2DB9u: case 0x2DD8u: case 0x2F18u:
+        case 0x2F38u: case 0x2F58u:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static inline uint32_t max_reg_vbios_size_for_did(uint16_t did) {
+    return is_blackwell_mobile_did(did) ? MAX_REG_VBIOS_SIZE_BLACKWELL : MAX_REG_VBIOS_SIZE;
+}
+
 static inline gpu_family_t classify_mobile_gpu_did(uint16_t vid, uint16_t did) {
     if (vid != TARGET_VENDOR_NVIDIA) return GPU_FAMILY_UNKNOWN;
-    if (is_ampere_mobile_did(did)) return GPU_FAMILY_AMPERE_MOBILE;
-    if (is_turing_mobile_did(did)) return GPU_FAMILY_TURING_MOBILE;
-    if (is_ada_mobile_did(did))    return GPU_FAMILY_ADA_MOBILE;
+    if (is_ampere_mobile_did(did))    return GPU_FAMILY_AMPERE_MOBILE;
+    if (is_turing_mobile_did(did))    return GPU_FAMILY_TURING_MOBILE;
+    if (is_ada_mobile_did(did))       return GPU_FAMILY_ADA_MOBILE;
+    if (is_blackwell_mobile_did(did)) return GPU_FAMILY_BLACKWELL_MOBILE;
     return GPU_FAMILY_UNKNOWN;
 }
 
 static inline const char *gpu_family_name(gpu_family_t fam) {
     switch (fam) {
-        case GPU_FAMILY_TURING_MOBILE: return "Turing Mobile (TU10x/TU116/TU117)";
-        case GPU_FAMILY_AMPERE_MOBILE: return "Ampere Mobile (GA10x)";
-        case GPU_FAMILY_ADA_MOBILE:    return "Ada Lovelace Mobile (AD10x)";
-        default:                       return "Unsupported";
+        case GPU_FAMILY_TURING_MOBILE:    return "Turing Mobile (TU10x/TU116/TU117)";
+        case GPU_FAMILY_AMPERE_MOBILE:    return "Ampere Mobile (GA10x)";
+        case GPU_FAMILY_ADA_MOBILE:       return "Ada Lovelace Mobile (AD10x)";
+        case GPU_FAMILY_BLACKWELL_MOBILE: return "Blackwell Mobile (GB20x)";
+        default:                          return "Unsupported";
     }
 }
 

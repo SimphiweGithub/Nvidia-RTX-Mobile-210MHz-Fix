@@ -130,15 +130,16 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         return 0;
     }
 
-    /* Validate optional Power Sensors Table (BIT[P]+0x28, v0x20) */
-    uint8_t s_hs = 0, s_esz = 0, s_cnt = 0;
+    /* Validate optional Power Sensors Table (BIT[P]+0x28, v0x20 Turing/Ampere/Ada or v0x30 Blackwell) */
+    uint8_t s_ver = 0, s_hs = 0, s_esz = 0, s_cnt = 0;
     size_t sensors_off = 0;
     if (ptr_sensors) {
         size_t soff = translate_bit_ptr(out, ptr_sensors);
-        if (soff + 4u <= rom_len && rom[soff] == 0x20u &&
+        if (soff + 4u <= rom_len && (rom[soff] == 0x20u || rom[soff] == 0x30u) &&
             rom[soff + 1u] >= 4u && rom[soff + 2u] >= 1u &&
             soff + rom[soff + 1u] + (size_t)rom[soff + 2u] * rom[soff + 3u] <= rom_len) {
             sensors_off = soff;
+            s_ver = rom[soff];
             s_hs  = rom[soff + 1u];
             s_esz = rom[soff + 2u];
             s_cnt = rom[soff + 3u];
@@ -147,35 +148,61 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         }
     }
 
-    /* Validate Power Budget table v0x30 */
+    /* Validate Power Budget / Policy table (v0x30 Turing/Ampere/Ada or v0x40 Blackwell) */
     uint8_t b_ver = rom[out->budget_offset + 0];
     uint8_t b_hs  = rom[out->budget_offset + 1];
     uint8_t b_rs  = rom[out->budget_offset + 2];
     uint8_t b_cnt = rom[out->budget_offset + 3];
-    if (b_ver != 0x30 || b_hs < 14 || b_rs < 14 ||
-        out->budget_offset + b_hs + (size_t)b_rs * b_cnt > rom_len) {
+    if (b_ver == 0x30) {
+        if (b_hs < 14 || b_rs < 14 ||
+            out->budget_offset + b_hs + (size_t)b_rs * b_cnt > rom_len) {
+            snprintf(err, err_sz, "Unsupported Power Budget table (ver=0x%02X hs=%u rs=%u)", b_ver, b_hs, b_cnt);
+            return 0;
+        }
+        uint8_t tgp_idx = rom[out->budget_offset + 10];
+        if (rom[out->budget_offset + 11] == 0xFF && rom[out->budget_offset + 12] == 0xFF &&
+            rom[out->budget_offset + 13] == 2 && (tgp_idx == 0xFF || tgp_idx == 2)) {
+            tgp_idx = rom[out->budget_offset + 13];
+        }
+        if (tgp_idx >= b_cnt) {
+            snprintf(err, err_sz, "TGP policy row index %u out of range (%u)", tgp_idx, b_cnt);
+            return 0;
+        }
+        const uint8_t *tgp_row = rom + out->budget_offset + b_hs + (size_t)tgp_idx * b_rs;
+        if ((tgp_row[0] & 0x0Fu) != 1 || (tgp_row[0] & 0x10u) != 0) {
+            snprintf(err, err_sz, "TGP policy row %u has unexpected type/units (0x%02X)", tgp_idx, tgp_row[0]);
+            return 0;
+        }
+        out->tgp_row      = tgp_idx;
+        out->tgp_channel  = tgp_row[1];
+        out->tgp_min_mw   = rd_u32(tgp_row + 2);
+        out->tgp_rated_mw = rd_u32(tgp_row + 6);
+        out->tgp_max_mw   = rd_u32(tgp_row + 10);
+    } else if (b_ver == 0x40) {
+        if (b_hs < 24 || b_rs < 25 ||
+            out->budget_offset + b_hs + (size_t)b_rs * b_cnt > rom_len) {
+            snprintf(err, err_sz, "Unsupported Blackwell Power Policy v0x40 (hs=%u rs=%u)", b_hs, b_rs);
+            return 0;
+        }
+        uint8_t tgp_idx = rom[out->budget_offset + 23];
+        if (tgp_idx >= b_cnt) {
+            snprintf(err, err_sz, "Blackwell TGP policy row index %u out of range (%u)", tgp_idx, b_cnt);
+            return 0;
+        }
+        const uint8_t *tgp_row = rom + out->budget_offset + b_hs + (size_t)tgp_idx * b_rs;
+        if ((tgp_row[0] & 0x0Fu) != 1) {
+            snprintf(err, err_sz, "Blackwell TGP policy row %u has unexpected type (0x%02X)", tgp_idx, tgp_row[0]);
+            return 0;
+        }
+        out->tgp_row      = tgp_idx;
+        out->tgp_channel  = tgp_row[5];
+        out->tgp_min_mw   = rd_u32(tgp_row + 13);
+        out->tgp_rated_mw = rd_u32(tgp_row + 17);
+        out->tgp_max_mw   = rd_u32(tgp_row + 21);
+    } else {
         snprintf(err, err_sz, "Unsupported Power Budget table (ver=0x%02X hs=%u rs=%u)", b_ver, b_hs, b_rs);
         return 0;
     }
-    uint8_t tgp_idx = rom[out->budget_offset + 10];
-    if (rom[out->budget_offset + 11] == 0xFF && rom[out->budget_offset + 12] == 0xFF &&
-        rom[out->budget_offset + 13] == 2 && (tgp_idx == 0xFF || tgp_idx == 2)) {
-        tgp_idx = rom[out->budget_offset + 13];
-    }
-    if (tgp_idx >= b_cnt) {
-        snprintf(err, err_sz, "TGP policy row index %u out of range (%u)", tgp_idx, b_cnt);
-        return 0;
-    }
-    const uint8_t *tgp_row = rom + out->budget_offset + b_hs + (size_t)tgp_idx * b_rs;
-    if ((tgp_row[0] & 0x0Fu) != 1 || (tgp_row[0] & 0x10u) != 0) {
-        snprintf(err, err_sz, "TGP policy row %u has unexpected type/units (0x%02X)", tgp_idx, tgp_row[0]);
-        return 0;
-    }
-    out->tgp_row      = tgp_idx;
-    out->tgp_channel  = tgp_row[1];
-    out->tgp_min_mw   = rd_u32(tgp_row + 2);
-    out->tgp_rated_mw = rd_u32(tgp_row + 6);
-    out->tgp_max_mw   = rd_u32(tgp_row + 10);
 
     /* Validate Power Topology table v0x20 */
     uint8_t t_ver    = rom[out->topo_offset + 0];
@@ -302,7 +329,8 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         }
     }
 
-    /* Discover GPU Chip Power class-2 channels (ch[1], ch[11]) summing class-5 +4096 and -4096 */
+    /* Discover GPU Chip Power class-2 channels (ch[1]/ch[11] on Ampere/Ada, ch[4]/ch[5] on Blackwell)
+     * summing class-5 +4096 and -4096 in either relationship order */
     for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
         if (ch == out->tgp_channel || (out->has_c12_rewire && ch == out->c12_idx)) continue;
         const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
@@ -311,8 +339,9 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
         if ((uint8_t)(rf + 1u) != rl || rl >= rel_cnt) continue;
         const uint8_t *r0 = rom + rel_base + (size_t)rf * rel_sz;
         const uint8_t *r1 = rom + rel_base + (size_t)rl * rel_sz;
+        int32_t w0 = rd_i32(r0 + 2), w1 = rd_i32(r1 + 2);
         if (r0[0] == 1 && r1[0] == 1 && r0[1] < ch_cnt && r1[1] < ch_cnt &&
-            rd_i32(r0 + 2) == 4096 && rd_i32(r1 + 2) == -4096 &&
+            ((w0 == 4096 && w1 == -4096) || (w0 == -4096 && w1 == 4096)) &&
             rom[ch_base + (size_t)r0[1] * ch_sz] == 5 &&
             rom[ch_base + (size_t)r1[1] * ch_sz] == 5) {
             if (out->chip_channel_count < 4) {
@@ -323,20 +352,41 @@ int analyze_vbios(const uint8_t *rom, size_t rom_len, vbios_analysis_t *out, cha
 
     /* Discover live on-die/VRM silicon sensors (class=1, rail=0x01: MSVDD + NVVDD),
      * cross-checking against Power Sensors Table (dev_type != disabled/INA219/INA3221).
-     * Ampere uses slope=4096 for MSVDD (ch[18]) and slope=16384 for NVVDD (ch[19]);
-     * Ada uses slope=4096 for both MSVDD (ch[18], dev[5]) and NVVDD (ch[19], dev[6]);
-     * Turing has a single slope=4096 channel (ch[19], dev[6]) promoted to NVVDD below. */
+     * Ampere: slope=4096 MSVDD (ch[18]), slope=16384 NVVDD (ch[19]).
+     * Ada:    slope=4096 for both MSVDD (ch[18], dev[5]) and NVVDD (ch[19], dev[6]).
+     * Blackwell (Sensors v0x30): NVVDD comes FIRST (dev[9], bytes[5..6]=14 02),
+     *   MSVDD comes SECOND (dev[10], bytes[5..6]=07 04); classify by sensor signature!
+     * Turing: single slope=4096 channel (ch[19], dev[6]) promoted to NVVDD below. */
     for (uint8_t ch = 0; ch < ch_cnt; ++ch) {
         const uint8_t *rec = rom + ch_base + (size_t)ch * ch_sz;
         if (rec[0] == 1 && rec[1] == 0x01) {
             uint8_t dev_idx  = rec[14];
             uint8_t dev_type = 0xFFu;
+            const uint8_t *dev_rec = NULL;
             if (out->sensors_verified) {
                 if (dev_idx >= s_cnt) continue;
-                dev_type = rom[sensors_off + s_hs + (size_t)dev_idx * s_esz];
+                dev_rec  = rom + sensors_off + s_hs + (size_t)dev_idx * s_esz;
+                dev_type = dev_rec[0];
                 if (dev_type == 0x00u || dev_type == 0x01u || dev_type == 0x03u) continue;
             }
             int32_t slope = rd_i32(rec + 6);
+            if (s_ver == 0x30u && dev_rec && s_esz >= 7u && slope == 4096) {
+                if (dev_rec[5] == 0x14u && dev_rec[6] == 0x02u && !out->has_live_nvvdd) {
+                    out->has_live_nvvdd = 1;
+                    out->nvvdd_ch       = ch;
+                    out->nvvdd_slope    = slope;
+                    out->nvvdd_dev_idx  = dev_idx;
+                    out->nvvdd_dev_type = dev_type;
+                    continue;
+                } else if (dev_rec[5] == 0x07u && dev_rec[6] == 0x04u && !out->has_msvdd) {
+                    out->has_msvdd      = 1;
+                    out->msvdd_ch       = ch;
+                    out->msvdd_slope    = slope;
+                    out->msvdd_dev_idx  = dev_idx;
+                    out->msvdd_dev_type = dev_type;
+                    continue;
+                }
+            }
             if (slope == 4096 && !out->has_msvdd) {
                 out->has_msvdd      = 1;
                 out->msvdd_ch       = ch;
