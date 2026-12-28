@@ -28,6 +28,7 @@ typedef struct {
     int nvvdd_pct;
     int enable_hooks;
     int dry_run;
+    int mute_hw_threshold;
     const char *vbios_path;
     const char *driver_source;
     const char *signing_key;
@@ -508,7 +509,7 @@ static void print_topology(const vbios_analysis_t *a) {
     if (a->has_c12_rewire) printf(" (ch[%u] using sense ch[%u])", a->c12_idx, a->c12_mem_sense);
 }
 
-static int cmd_build_offline(const char *input, const char *output, int fixed, int ms, int nv) {
+static int cmd_build_offline(const char *input, const char *output, int fixed, int ms, int nv, int mute_hw_thresh) {
     uint8_t *data = NULL;
     size_t n = 0;
     struct stat st;
@@ -521,9 +522,12 @@ static int cmd_build_offline(const char *input, const char *output, int fixed, i
     int used_live = 0;
 
     sha256_hex(data, n, hash);
-    if (!patch_and_relocate_vbios(data, n, !fixed, ms, nv,
-                                  &patched, &patched_len, &a, &used_live,
-                                  err, sizeof(err))) {
+    if (mute_hw_thresh) {
+        puts("[WARN] --mute-hw-threshold enabled: raising INA3221 HW_THRESHOLD on broken sense rails to 100A.");
+    }
+    if (!patch_and_relocate_vbios_ex(data, n, !fixed, ms, nv, mute_hw_thresh,
+                                     &patched, &patched_len, &a, &used_live,
+                                     err, sizeof(err))) {
         free(data);
         fprintf(stderr, "ERROR: Offline VBIOS patch failed: %s\n", err);
         return 1;
@@ -722,10 +726,13 @@ static int cmd_apply_linux(const linux_apply_opts_t *in_opts) {
     int used_live = 0;
 
     sha256_hex(stock, stock_len, stock_sha);
-    if (!patch_and_relocate_vbios(stock, stock_len, !opts->force_static_6w,
-                                  opts->msvdd_pct, opts->nvvdd_pct,
-                                  &patched, &patched_len, &a, &used_live,
-                                  err, sizeof(err))) {
+    if (opts->mute_hw_threshold) {
+        puts("[WARN] --mute-hw-threshold enabled: raising INA3221 HW_THRESHOLD on broken sense rails to 100A.");
+    }
+    if (!patch_and_relocate_vbios_ex(stock, stock_len, !opts->force_static_6w,
+                                     opts->msvdd_pct, opts->nvvdd_pct, opts->mute_hw_threshold,
+                                     &patched, &patched_len, &a, &used_live,
+                                     err, sizeof(err))) {
         free(stock);
         fprintf(stderr, "ERROR: VBIOS patch failed: %s\n", err);
         return 1;

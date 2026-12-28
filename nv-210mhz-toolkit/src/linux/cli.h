@@ -57,6 +57,7 @@ static int dispatch_command(int argc, arg_t **argv) {
             else if (arg_compare(argv[i], ARG("--allow-turing")) == 0) opts.allow_turing = 1;
             else if (arg_compare(argv[i], ARG("--allow-experimental-ada")) == 0) { /* universal gate in v3.0 */ }
             else if (arg_compare(argv[i], ARG("--static-6w")) == 0) opts.force_static_6w = 1;
+            else if (arg_compare(argv[i], ARG("--mute-hw-threshold")) == 0) opts.mute_hw_threshold = 1;
             else if (arg_compare(argv[i], ARG("--enable-hooks")) == 0) opts.enable_hooks = 1;
             else if (arg_compare(argv[i], ARG("--dry-run")) == 0) opts.dry_run = 1;
             else if (arg_compare(argv[i], ARG("--msvdd-weight")) == 0 && i + 1 < argc) {
@@ -93,10 +94,11 @@ static int dispatch_command(int argc, arg_t **argv) {
     if (arg_compare(argv[1], ARG("enable-guard")) == 0) return cmd_toggle_guard(1);
     if (arg_compare(argv[1], ARG("disable-guard")) == 0) return cmd_toggle_guard(0);
     if (arg_compare(argv[1], ARG("build-offline")) == 0) {
-        int force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+        int force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150, mute_hw_thresh = 0;
         const arg_t *in_p = NULL, *out_p = NULL;
         for (int i = 2; i < argc; ++i) {
             if (arg_compare(argv[i], ARG("--static-6w")) == 0) force_static_6w = 1;
+            else if (arg_compare(argv[i], ARG("--mute-hw-threshold")) == 0) mute_hw_thresh = 1;
             else if (arg_compare(argv[i], ARG("--msvdd-weight")) == 0 && i + 1 < argc) {
                 if (!parse_weight_pct(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
             } else if (arg_compare(argv[i], ARG("--nvvdd-weight")) == 0 && i + 1 < argc) {
@@ -105,7 +107,7 @@ static int dispatch_command(int argc, arg_t **argv) {
             else if (!out_p) out_p = argv[i];
             else { print_usage(); return 1; }
         }
-        if (in_p && out_p) return cmd_build_offline(in_p, out_p, force_static_6w, msvdd_pct, nvvdd_pct);
+        if (in_p && out_p) return cmd_build_offline(in_p, out_p, force_static_6w, msvdd_pct, nvvdd_pct, mute_hw_thresh);
     }
     print_usage();
     return 1;

@@ -4,7 +4,7 @@
 #include "../core/vbios.h"
 #include "../core/sha256.h"
 
-#define TOOL_VERSION "v3.2.2"
+#define TOOL_VERSION "v3.2.3"
 
 static void sanitize_ver_component(const char *in, char *out, size_t out_sz) {
     size_t pos = 0;
@@ -273,7 +273,7 @@ static int cmd_check_reapply(void) {
     return 2;
 }
 
-static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, int force_static_6w, int msvdd_pct, int nvvdd_pct) {
+static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, int force_static_6w, int msvdd_pct, int nvvdd_pct, int mute_hw_threshold) {
     size_t in_len = 0;
     uint8_t *in_buf = read_file_bytes_w(in_path, &in_len);
     if (!in_buf) {
@@ -287,8 +287,11 @@ static int cmd_build_offline(const wchar_t *in_path, const wchar_t *out_path, in
     size_t out_len = 0;
     vbios_analysis_t info;
     int used_live = 0;
-    if (!patch_and_relocate_vbios(in_buf, in_len, !force_static_6w, msvdd_pct, nvvdd_pct,
-                                  &out_buf, &out_len, &info, &used_live, err, sizeof(err))) {
+    if (mute_hw_threshold) {
+        printf("[WARN] --mute-hw-threshold enabled: raising INA3221 HW_THRESHOLD on broken sense rails to 100A.\n");
+    }
+    if (!patch_and_relocate_vbios_ex(in_buf, in_len, !force_static_6w, msvdd_pct, nvvdd_pct, mute_hw_threshold,
+                                     &out_buf, &out_len, &info, &used_live, err, sizeof(err))) {
         fprintf(stderr, "ERROR: %s\n", err);
         free(in_buf);
         return 1;
@@ -412,7 +415,7 @@ static int cmd_confirm(void) {
     return 0;
 }
 
-static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt) {
+static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt, int mute_hw_threshold) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -453,8 +456,12 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
     vbios_analysis_t pinfo;
     int used_live_tgp = 0;
     char err[256];
-    if (!patch_and_relocate_vbios(ctx.live_vbios, ctx.live_vbios_len, !force_static_6w, msvdd_pct, nvvdd_pct,
-                                  &patched, &patched_len, &pinfo, &used_live_tgp, err, sizeof(err))) {
+    if (mute_hw_threshold) {
+        printf("[WARN] --mute-hw-threshold enabled: raising INA3221 HW_THRESHOLD on broken sense rails to 100A\n"
+               "       (live TGP pol[2] and silicon HW_THRESHOLD stay active).\n");
+    }
+    if (!patch_and_relocate_vbios_ex(ctx.live_vbios, ctx.live_vbios_len, !force_static_6w, msvdd_pct, nvvdd_pct, mute_hw_threshold,
+                                     &patched, &patched_len, &pinfo, &used_live_tgp, err, sizeof(err))) {
         fprintf(stderr, "ERROR: Patch failed: %s\n", err);
         free_live_context(&ctx);
         return 1;
@@ -654,7 +661,7 @@ static int cmd_apply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int rebo
     }
 }
 
-static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt) {
+static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int reboot_apply, int no_prompt, int mute_hw_threshold) {
     if (!is_running_as_admin()) {
         fprintf(stderr, "ERROR: Administrator rights required. Re-run from Admin terminal.\n");
         return 1;
@@ -716,7 +723,7 @@ static int cmd_reapply(int force_static_6w, int msvdd_pct, int nvvdd_pct, int re
         reboot_apply = 1;
     }
     free_live_context(&ctx);
-    return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
+    return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt, mute_hw_threshold);
 }
 
 static int cmd_guard_loop(void) {
@@ -824,13 +831,15 @@ static int is_compat_opt_in_flag(const wchar_t *arg) {
 
 static int parse_apply_flags(
     int argc, wchar_t **argv,
-    int *out_reboot, int *out_no_prompt, int *out_static_6w, int *out_msvdd_pct, int *out_nvvdd_pct
+    int *out_reboot, int *out_no_prompt, int *out_static_6w, int *out_msvdd_pct, int *out_nvvdd_pct,
+    int *out_mute_hw_thresh
 ) {
     *out_reboot = 0;
     *out_no_prompt = 0;
     *out_static_6w = 0;
     *out_msvdd_pct = 125;
     *out_nvvdd_pct = 150;
+    *out_mute_hw_thresh = 0;
     for (int i = 2; i < argc; ++i) {
         if (is_compat_opt_in_flag(argv[i])) {
             /* Universal mobile gate in v3.0: kept as silent backwards-compatible aliases */
@@ -840,6 +849,8 @@ static int parse_apply_flags(
             *out_no_prompt = 1;
         } else if (_wcsicmp(argv[i], L"--static-6w") == 0) {
             *out_static_6w = 1;
+        } else if (_wcsicmp(argv[i], L"--mute-hw-threshold") == 0) {
+            *out_mute_hw_thresh = 1;
         } else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
             if (!parse_weight_pct_w(argv[++i], out_msvdd_pct)) {
                 fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n");
@@ -863,13 +874,13 @@ static void print_usage(void) {
     printf("  nv-210mhz-fix.exe                       Interactive menu\n");
     printf("  nv-210mhz-fix.exe diagnose [--report] [--dump-vbios]\n");
     printf("  nv-210mhz-fix.exe check-reapply         Exit 0 if active, 2 if wiped by driver update\n");
-    printf("  nv-210mhz-fix.exe apply [--reboot-apply] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
-    printf("  nv-210mhz-fix.exe reapply [--reboot-apply] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>]\n");
+    printf("  nv-210mhz-fix.exe apply [--reboot-apply] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>] [--mute-hw-threshold]\n");
+    printf("  nv-210mhz-fix.exe reapply [--reboot-apply] [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>] [--mute-hw-threshold]\n");
     printf("  nv-210mhz-fix.exe confirm               Confirm reboot-applied override & disarm auto-rollback (Admin)\n");
     printf("  nv-210mhz-fix.exe rollback [--auto]     Remove override & restart back to stock VBIOS (Admin)\n");
     printf("  nv-210mhz-fix.exe enable-guard          Install 87 C background rollback watchdog (Admin)\n");
     printf("  nv-210mhz-fix.exe disable-guard         Remove 87 C background rollback watchdog (Admin)\n");
-    printf("  nv-210mhz-fix.exe build-offline [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>] <in.bin> <out.bin>\n");
+    printf("  nv-210mhz-fix.exe build-offline [--static-6w] [--msvdd-weight <pct>] [--nvvdd-weight <pct>] [--mute-hw-threshold] <in.bin> <out.bin>\n");
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -891,16 +902,16 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(argv[1], L"check-reapply") == 0) return cmd_check_reapply();
         if (_wcsicmp(argv[1], L"confirm") == 0) return cmd_confirm();
         if (_wcsicmp(argv[1], L"apply") == 0 || _wcsicmp(argv[1], L"reapply") == 0) {
-            int reboot_apply = 0, no_prompt = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
-            int prc = parse_apply_flags(argc, argv, &reboot_apply, &no_prompt, &force_static_6w, &msvdd_pct, &nvvdd_pct);
+            int reboot_apply = 0, no_prompt = 0, force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150, mute_hw_thresh = 0;
+            int prc = parse_apply_flags(argc, argv, &reboot_apply, &no_prompt, &force_static_6w, &msvdd_pct, &nvvdd_pct, &mute_hw_thresh);
             if (prc <= 0) {
                 if (prc < 0) print_usage();
                 return 1;
             }
             if (_wcsicmp(argv[1], L"reapply") == 0) {
-                return cmd_reapply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
+                return cmd_reapply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt, mute_hw_thresh);
             }
-            return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt);
+            return cmd_apply(force_static_6w, msvdd_pct, nvvdd_pct, reboot_apply, no_prompt, mute_hw_thresh);
         }
         if (_wcsicmp(argv[1], L"rollback") == 0) {
             int is_auto = (argc >= 3 && _wcsicmp(argv[2], L"--auto") == 0);
@@ -910,10 +921,11 @@ int wmain(int argc, wchar_t **argv) {
         if (_wcsicmp(argv[1], L"enable-guard") == 0) return cmd_toggle_guard(1);
         if (_wcsicmp(argv[1], L"disable-guard") == 0) return cmd_toggle_guard(0);
         if (_wcsicmp(argv[1], L"build-offline") == 0) {
-            int force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150;
+            int force_static_6w = 0, msvdd_pct = 125, nvvdd_pct = 150, mute_hw_thresh = 0;
             const wchar_t *in_p = NULL, *out_p = NULL;
             for (int i = 2; i < argc; ++i) {
                 if (_wcsicmp(argv[i], L"--static-6w") == 0) force_static_6w = 1;
+                else if (_wcsicmp(argv[i], L"--mute-hw-threshold") == 0) mute_hw_thresh = 1;
                 else if (_wcsicmp(argv[i], L"--msvdd-weight") == 0 && i + 1 < argc) {
                     if (!parse_weight_pct_w(argv[++i], &msvdd_pct)) { fprintf(stderr, "ERROR: --msvdd-weight must be 50..250.\n"); return 1; }
                 } else if (_wcsicmp(argv[i], L"--nvvdd-weight") == 0 && i + 1 < argc) {
@@ -922,7 +934,7 @@ int wmain(int argc, wchar_t **argv) {
                 else if (!out_p) out_p = argv[i];
                 else { print_usage(); return 1; }
             }
-            if (in_p && out_p) return cmd_build_offline(in_p, out_p, force_static_6w, msvdd_pct, nvvdd_pct);
+            if (in_p && out_p) return cmd_build_offline(in_p, out_p, force_static_6w, msvdd_pct, nvvdd_pct, mute_hw_thresh);
         }
         print_usage();
         return 1;
@@ -994,9 +1006,9 @@ int wmain(int argc, wchar_t **argv) {
                     printf("Elevation declined or failed.\n");
                 }
             } else if (is_reapply) {
-                cmd_reapply(force_static_6w, 125, 150, reboot_apply, 0);
+                cmd_reapply(force_static_6w, 125, 150, reboot_apply, 0, 0);
             } else {
-                cmd_apply(force_static_6w, 125, 150, reboot_apply, 0);
+                cmd_apply(force_static_6w, 125, 150, reboot_apply, 0, 0);
             }
         } else if (c == '4' || c == '5' || c == '6' || c == '7') {
             if (!is_running_as_admin()) {

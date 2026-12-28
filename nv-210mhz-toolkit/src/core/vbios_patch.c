@@ -49,11 +49,12 @@ int verify_rom_image_checksums(const uint8_t *buf, size_t len, size_t *out_imgs,
     return (imgs > 0 && imgs == ok) ? 1 : 0;
 }
 
-int patch_and_relocate_vbios(
+int patch_and_relocate_vbios_ex(
     const uint8_t *src, size_t src_len,
     int prefer_live_tgp,
     int msvdd_pct,
     int nvvdd_pct,
+    int mute_hw_threshold,
     uint8_t **out_buf, size_t *out_len,
     vbios_analysis_t *out_info,
     int *out_used_live_tgp,
@@ -187,6 +188,31 @@ int patch_and_relocate_vbios(
         wr_u32(tc + 6, 32u);
     }
 
+    /* 3b. Opt-in only (--mute-hw-threshold): raise HW_THRESHOLD (class=5) policies targeting
+     *     muted class-5 INA3221 sense channels (e.g. pol[9]->ch[5] on Ampere/Ada, pol[7]->ch[3]
+     *     on Turing) when a degraded shunt falsely trips EXT_POWER_BRAKE (50% NDIV slowdown).
+     *     Default (mute_hw_threshold == 0) leaves all HW_THRESHOLD policies untouched. */
+    if (mute_hw_threshold) {
+        uint8_t b_hs  = work[out_info->budget_offset + 1];
+        uint8_t b_rs  = work[out_info->budget_offset + 2];
+        uint8_t b_cnt = work[out_info->budget_offset + 3];
+        for (uint8_t pi = 0; pi < b_cnt; ++pi) {
+            uint8_t *prow = work + out_info->budget_offset + b_hs + (size_t)pi * b_rs;
+            if ((prow[0] & 0x0Fu) != 5u) continue;
+            uint8_t pch = prow[1];
+            int is_broken_sense = 0;
+            for (size_t si = 0; si < out_info->sense_channel_count; ++si) {
+                if (out_info->sense_channels[si] == pch) {
+                    is_broken_sense = 1;
+                    break;
+                }
+            }
+            if (!is_broken_sense) continue;
+            if (rd_u32(prow + 6)  < 100000u) wr_u32(prow + 6,  100000u);
+            if (rd_u32(prow + 10) < 100000u) wr_u32(prow + 10, 100000u);
+        }
+    }
+
     /* 4. Trim raw SPI flash dumps (legacy_base > 0) before any >= 64 KiB erased 0xFF gap,
      *    then repair each modified PCI/NPDS image's own tail 8-bit checksum byte. */
     size_t eff_len = (out_info->bank_end > 0 && out_info->bank_end <= src_len) ? out_info->bank_end : src_len;
@@ -287,6 +313,21 @@ int patch_and_relocate_vbios(
     *out_buf = rel;
     *out_len = final_len;
     return 1;
+}
+
+int patch_and_relocate_vbios(
+    const uint8_t *src, size_t src_len,
+    int prefer_live_tgp,
+    int msvdd_pct,
+    int nvvdd_pct,
+    uint8_t **out_buf, size_t *out_len,
+    vbios_analysis_t *out_info,
+    int *out_used_live_tgp,
+    char *err, size_t err_sz
+) {
+    return patch_and_relocate_vbios_ex(src, src_len, prefer_live_tgp, msvdd_pct, nvvdd_pct,
+                                         0, out_buf, out_len, out_info, out_used_live_tgp,
+                                         err, err_sz);
 }
 
 int dry_run_patch_vbios(

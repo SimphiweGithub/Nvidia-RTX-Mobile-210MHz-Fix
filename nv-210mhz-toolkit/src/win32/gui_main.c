@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GUI_VERSION      L"v3.2.2"
+#define GUI_VERSION      L"v3.2.3"
 #define APP_TITLE        L"NVIDIA Mobile 210 MHz Fix"
 
 #define WM_APP_LOG_LINE  (WM_APP + 10)

@@ -96,6 +96,17 @@ int relocate_ada_mobile_to_512k(
     uint8_t **out_buf, size_t *out_len,
     char *err, size_t err_sz
 );
+int patch_and_relocate_vbios_ex(
+    const uint8_t *src, size_t src_len,
+    int prefer_live_tgp,
+    int msvdd_pct,
+    int nvvdd_pct,
+    int mute_hw_threshold,
+    uint8_t **out_buf, size_t *out_len,
+    vbios_analysis_t *out_info,
+    int *out_used_live_tgp,
+    char *err, size_t err_sz
+);
 int patch_and_relocate_vbios(
     const uint8_t *src, size_t src_len,
     int prefer_live_tgp,
