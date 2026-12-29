@@ -3,6 +3,7 @@ name: Build NVIDIA Mobile 210 MHz Toolkit
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'nv-210mhz-toolkit/**'
       - '.github/workflows/build-toolkit.yml'
@@ -12,9 +13,14 @@ on:
       - '.github/workflows/build-toolkit.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -88,3 +94,25 @@ jobs:
             nv-210mhz-toolkit/README.md
             nv-210mhz-toolkit/LICENSE
             nv-210mhz-toolkit/docs/*.md
+
+      - name: Package & Attach Windows Release Zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $stageName = "nv-210mhz-toolkit-$tag-win64"
+          $zipName = "$stageName.zip"
+          New-Item -ItemType Directory -Force -Path $stageName | Out-Null
+          Copy-Item nv-210mhz-toolkit/bin/*.exe $stageName/
+          Copy-Item LICENSE, nv-210mhz-toolkit/README.md, nv-210mhz-toolkit/build.ps1 $stageName/
+          Copy-Item -Recurse nv-210mhz-toolkit/src, nv-210mhz-toolkit/docs $stageName/
+          Compress-Archive -Path $stageName -DestinationPath $zipName -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zipName).Hash.ToLower()
+          "$hash  $zipName" | Set-Content -Encoding ascii SHA256SUMS-win64.txt
+          if (-not (gh release view $tag 2>$null)) {
+            gh release create $tag --generate-notes --title $tag
+          }
+          gh release upload $tag $zipName SHA256SUMS-win64.txt --clobber
